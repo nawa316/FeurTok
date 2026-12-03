@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var isWatchModeOpen: Boolean = false
     private var documentStartHookHandler: ScriptHandler? = null
     private var loggedInUsername: String? = null
+    private var lastHandledWebUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -358,6 +359,10 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(MonochromeTokens.SURFACE)
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 4f),
@@ -649,12 +654,17 @@ class MainActivity : AppCompatActivity() {
         settings.databaseEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        // Lock layout viewport width strictly to the phone screen width (prevents horizontal left/right scrolling).
-        settings.useWideViewPort = false
-        settings.loadWithOverviewMode = false
+        // Enable viewport meta support so our injected `width=device-width, initial-scale=1.0`
+        // meta tag locks layout strictly to exact phone width (paired with FeurWebView horizontal lock).
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.setSupportZoom(false)
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
         settings.setSupportMultipleWindows(false)
+        webView.isHorizontalScrollBarEnabled = false
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+        webView.lockHorizontalScroll = true
 
         // Use a clean desktop-grade Chrome User-Agent (without WebView "; wv") so TikTok
         // reliably serves full JSON batches for FYP, Following, Search, and Profile instead
@@ -687,11 +697,13 @@ class MainActivity : AppCompatActivity() {
                     isWatchModeOpen = open
                 },
                 onUserProfileDetectedCallback = { uniqueId ->
-                    loggedInUsername = uniqueId
-                    prefs.edit().putString(KEY_LAST_PROFILE_USER, uniqueId).apply()
-                    if (activeTab == NavTab.PROFILE && profileOverlay.visibility == View.VISIBLE) {
-                        hideAllOverlays()
-                        navigateToUrl("https://www.tiktok.com/@$uniqueId")
+                    if (isValidProfileHandle(uniqueId)) {
+                        loggedInUsername = uniqueId
+                        prefs.edit().putString(KEY_LAST_PROFILE_USER, uniqueId).apply()
+                        if (activeTab == NavTab.PROFILE && profileOverlay.visibility == View.VISIBLE) {
+                            hideAllOverlays()
+                            navigateToUrl("https://www.tiktok.com/@$uniqueId")
+                        }
                     }
                 },
             ),
@@ -846,26 +858,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openProfileTab() {
+        activeTab = NavTab.PROFILE
+        hideAllOverlays()
+        updateSearchBarVisibility()
+        rebuildBottomNavBar()
+
         val handle = loggedInUsername
-        if (!handle.isNullOrBlank()) {
-            hideAllOverlays()
+        if (isValidProfileHandle(handle)) {
             navigateToUrl("https://www.tiktok.com/@$handle")
             return
         }
-        // Try detecting the logged-in user live from WebView before falling back to the Sign-in card.
+        // Show the monochrome Profile card immediately so the tab stays on Profile while we
+        // check if a logged-in session already exists in WebView.
+        profileOverlay.visibility = View.VISIBLE
         webView.evaluateJavascript(
             "(function(){try{var u=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');if(u){var d=JSON.parse(u.textContent);var id=d&&d.__DEFAULT_SCOPE__&&d.__DEFAULT_SCOPE__['webapp.app-context']&&d.__DEFAULT_SCOPE__['webapp.app-context'].user&&d.__DEFAULT_SCOPE__['webapp.app-context'].user.uniqueId;if(id)return id;}var a=document.querySelector('a[data-e2e=\"nav-profile\"]');if(a){var m=(a.getAttribute('href')||'').match(/^\\/@([^/?#]+)/);if(m)return m[1];}}catch(e){}return '';})();"
         ) { raw ->
             val cleaned = raw?.trim()?.trim('"')?.removePrefix("@").orEmpty()
-            if (cleaned.isNotBlank() && cleaned != "null") {
+            if (isValidProfileHandle(cleaned) && activeTab == NavTab.PROFILE) {
                 loggedInUsername = cleaned
                 prefs.edit().putString(KEY_LAST_PROFILE_USER, cleaned).apply()
                 hideAllOverlays()
                 navigateToUrl("https://www.tiktok.com/@$cleaned")
-            } else {
-                profileOverlay.visibility = View.VISIBLE
             }
         }
+    }
+
+    private fun isValidProfileHandle(handle: String?): Boolean {
+        if (handle.isNullOrBlank()) return false
+        val h = handle.trim().lowercase()
+        if (h == "null" || h == "_" || h == "profile" || h == "foryou" || h == "following" || h == "search" || h == "login") {
+            return false
+        }
+        return h.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
     }
 
     private fun submitSearchQuery() {
@@ -930,12 +955,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleSoftUrlChange(url: String) {
-        val detected = RequestFilter.detectActiveTab(url)
-        if (detected != null && detected != activeTab) {
-            activeTab = detected
-            updateSearchBarVisibility()
-            rebuildBottomNavBar()
+        // Never let background WebView URL events hijack active native overlays (Search empty prompt / Profile card).
+        val overlayVisible = searchEmptyOverlay.visibility == View.VISIBLE ||
+            profileOverlay.visibility == View.VISIBLE ||
+            blockedOverlay.visibility == View.VISIBLE
+        if (!overlayVisible && url != lastHandledWebUrl) {
+            lastHandledWebUrl = url
+            val detected = RequestFilter.detectActiveTab(url)
+            if (detected != null && detected != activeTab) {
+                activeTab = detected
+                updateSearchBarVisibility()
+                rebuildBottomNavBar()
+            }
         }
+        if (overlayVisible) return
         val snap = config.snapshot()
         val effectiveBlocked = timerManager.effectiveBlockedSurfaces(snap)
         when (

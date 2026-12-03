@@ -78,6 +78,7 @@ class RequestFilterAndScriptTest {
         val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
         assertTrue(css.contains("#feurtok-yt-shell"))
         assertTrue(css.contains("#feurtok-watch-shell"))
+        assertTrue(css.contains("html.feurtok-shell-open"))
         assertTrue(css.contains("overflow-x: hidden !important;"))
         assertTrue(css.contains("#0E0E0E"))
         assertTrue(css.contains("html.feurtok-search-page"))

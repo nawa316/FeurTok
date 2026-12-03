@@ -9,8 +9,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 
 /**
- * Custom WebView that optionally keeps media playback alive when the window
- * goes to the background or the screen turns off.
+ * Custom WebView that:
+ *  - Optionally keeps media playback alive when the window goes to the background.
+ *  - Locks horizontal scroll to x = 0 so wide desktop TikTok elements cannot pan the page left/right.
  */
 class FeurWebView @JvmOverloads constructor(
     context: Context,
@@ -20,11 +21,60 @@ class FeurWebView @JvmOverloads constructor(
     @Volatile
     var backgroundPlaybackEnabled: Boolean = true
 
+    @Volatile
+    var lockHorizontalScroll: Boolean = true
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (backgroundPlaybackEnabled && visibility != View.VISIBLE) {
             super.onWindowVisibilityChanged(View.VISIBLE)
         } else {
             super.onWindowVisibilityChanged(visibility)
+        }
+    }
+
+    override fun scrollTo(x: Int, y: Int) {
+        if (lockHorizontalScroll && x != 0) {
+            super.scrollTo(0, y)
+        } else {
+            super.scrollTo(x, y)
+        }
+    }
+
+    override fun overScrollBy(
+        deltaX: Int,
+        deltaY: Int,
+        scrollX: Int,
+        scrollY: Int,
+        scrollRangeX: Int,
+        scrollRangeY: Int,
+        maxOverScrollX: Int,
+        maxOverScrollY: Int,
+        isTouchEvent: Boolean,
+    ): Boolean {
+        return if (lockHorizontalScroll) {
+            super.overScrollBy(
+                0,
+                deltaY,
+                0,
+                scrollY,
+                0,
+                scrollRangeY,
+                0,
+                maxOverScrollY,
+                isTouchEvent,
+            )
+        } else {
+            super.overScrollBy(
+                deltaX,
+                deltaY,
+                scrollX,
+                scrollY,
+                scrollRangeX,
+                scrollRangeY,
+                maxOverScrollX,
+                maxOverScrollY,
+                isTouchEvent,
+            )
         }
     }
 }

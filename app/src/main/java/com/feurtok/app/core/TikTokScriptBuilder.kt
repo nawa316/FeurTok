@@ -262,8 +262,11 @@ object TikTokScriptBuilder {
 
               function notifyBridgeUrl() {
                 try {
+                  const href = location.href;
+                  if (window.__feurtokLastNotifiedUrl === href) return;
+                  window.__feurtokLastNotifiedUrl = href;
                   if (window.FeurTokBridge && typeof window.FeurTokBridge.onUrlChanged === 'function') {
-                    window.FeurTokBridge.onUrlChanged(location.href);
+                    window.FeurTokBridge.onUrlChanged(href);
                   }
                 } catch (_) {}
               }
@@ -402,6 +405,7 @@ object TikTokScriptBuilder {
                 root.classList.toggle('feurtok-dark', !!window.__feurtokCfg.forcePureDark);
                 root.classList.toggle('feurtok-search-page', isSearchRoute(location.pathname));
                 root.classList.toggle('feurtok-profile-page', isProfileRoute(location.pathname));
+                root.classList.toggle('feurtok-shell-open', isYtGridActive() || !!state.watchVideo);
               }
 
               // Yield ONLY to real login pages or verification challenges (not generic dismissible promo modals).
@@ -1106,6 +1110,7 @@ object TikTokScriptBuilder {
                 let shell = document.getElementById('feurtok-yt-shell');
                 if (!isYtGridActive()) {
                   if (shell) shell.style.display = 'none';
+                  updateRouteClasses();
                   return;
                 }
                 if (!shell) {
@@ -1114,6 +1119,7 @@ object TikTokScriptBuilder {
                   document.body.appendChild(shell);
                 }
                 shell.style.display = 'block';
+                updateRouteClasses();
 
                 const cfg = window.__feurtokCfg;
                 const feedKey = currentFeedKey();
@@ -1373,6 +1379,7 @@ object TikTokScriptBuilder {
               window.addEventListener('popstate', window.__feurtokSweep);
 
               const observer = new MutationObserver(function() {
+                ensureMobileViewport();
                 hideOpenAppPrompts();
                 pauseNativeBackgroundVideos();
                 if (isYtGridActive() && currentFeedState().items.length === 0) {
@@ -1434,46 +1441,67 @@ object TikTokScriptBuilder {
             }
             html, body {
               width: 100% !important;
-              max-width: 100vw !important;
+              max-width: 100% !important;
               min-width: 0 !important;
+              margin: 0 !important;
+              padding: 0 !important;
               overflow-x: hidden !important;
             }
-            @media (max-width: 780px) {
-              [data-e2e="nav-sidebar"],
-              [class*="DivSideNavContainer"],
-              [class*="SideNavContainer"],
-              [class*="DivHeaderWrapper"],
-              [data-e2e="top-header"] {
-                display: none !important;
-              }
-              #app,
-              main,
-              [class*="DivLayoutContainer"],
-              [class*="DivMainContainer"],
-              [class*="DivBodyContainer"],
-              [class*="DivContentContainer"],
-              [class*="DivShareLayoutMain"],
-              [class*="DivSearchWrapper"],
-              [class*="DivUserContainer"] {
-                margin-left: 0 !important;
-                margin-right: 0 !important;
-                padding-left: 10px !important;
-                padding-right: 10px !important;
-                width: 100% !important;
-                max-width: 100vw !important;
-                min-width: 0 !important;
-                box-sizing: border-box !important;
-                overflow-x: hidden !important;
-              }
-              html.feurtok-profile-page [data-e2e="user-post-item-list"],
-              html.feurtok-search-page [data-e2e="search_top-item-list"],
-              html.feurtok-search-page [data-e2e="search-video-item-list"] {
-                display: grid !important;
-                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-                gap: 10px !important;
-                width: 100% !important;
-                max-width: 100% !important;
-              }
+            /* When FYP/Following grid or Watch View is open, lock underlying TikTok desktop DOM
+               strictly inside the viewport so wide desktop elements can NEVER stretch the page. */
+            html.feurtok-shell-open,
+            html.feurtok-shell-open body {
+              width: 100% !important;
+              max-width: 100% !important;
+              height: 100% !important;
+              overflow: hidden !important;
+            }
+            html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell) {
+              position: fixed !important;
+              left: 0 !important;
+              top: 0 !important;
+              width: 100% !important;
+              max-width: 100% !important;
+              height: 100vh !important;
+              overflow: hidden !important;
+              opacity: 0 !important;
+              pointer-events: none !important;
+            }
+            /* Hide desktop TikTok sidebar & top bar unconditionally on phone/compact viewports */
+            [data-e2e="nav-sidebar"],
+            [class*="DivSideNavContainer"],
+            [class*="SideNavContainer"],
+            [class*="DivHeaderWrapper"],
+            [data-e2e="top-header"] {
+              display: none !important;
+            }
+            #app,
+            main,
+            [class*="DivLayoutContainer"],
+            [class*="DivMainContainer"],
+            [class*="DivBodyContainer"],
+            [class*="DivContentContainer"],
+            [class*="DivShareLayoutMain"],
+            [class*="DivSearchWrapper"],
+            [class*="DivUserContainer"] {
+              margin-left: 0 !important;
+              margin-right: 0 !important;
+              padding-left: 10px !important;
+              padding-right: 10px !important;
+              width: 100% !important;
+              max-width: 100% !important;
+              min-width: 0 !important;
+              box-sizing: border-box !important;
+              overflow-x: hidden !important;
+            }
+            html.feurtok-profile-page [data-e2e="user-post-item-list"],
+            html.feurtok-search-page [data-e2e="search_top-item-list"],
+            html.feurtok-search-page [data-e2e="search-video-item-list"] {
+              display: grid !important;
+              grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+              gap: 10px !important;
+              width: 100% !important;
+              max-width: 100% !important;
             }
             """.trimIndent()
         )
@@ -1771,16 +1799,17 @@ object TikTokScriptBuilder {
               display: grid;
               grid-template-columns: repeat(2, minmax(0, 1fr));
               gap: 12px;
+              width: 100%;
             }
             .ft-grid-1col {
               grid-template-columns: minmax(0, 1fr) !important;
               max-width: 560px;
               margin: 0 auto;
             }
-            @media (min-width: 680px) {
+            @media (min-width: 760px) and (orientation: landscape) {
               .ft-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
             }
-            @media (min-width: 980px) {
+            @media (min-width: 1080px) and (orientation: landscape) {
               .ft-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
             }
             .ft-card {
