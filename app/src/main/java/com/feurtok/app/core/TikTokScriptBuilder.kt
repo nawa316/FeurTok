@@ -26,17 +26,30 @@ object TikTokScriptBuilder {
           window.__feurtokEarlyBuffer = window.__feurtokEarlyBuffer || [];
           window.__feurtokAuthRequired = false;
 
-          // Hint TikTok web toward dark mode natively before its React root mounts
-          // and prevent any initial white flash on FYP, Search, or Profile navigation.
+          // Hint TikTok web toward dark mode natively before its React root mounts,
+          // enforce mobile device-width viewport (no horizontal scrolling), and prevent white flash.
           try {
             localStorage.setItem('tiktok_webapp_theme', 'dark');
             localStorage.setItem('webapp_theme', 'dark');
-            if (!document.getElementById('feurtok-early-dark')) {
-              const s = document.createElement('style');
-              s.id = 'feurtok-early-dark';
-              s.textContent = 'html,body{background-color:#0E0E0E!important;color:#F4F4F4!important;color-scheme:dark!important;}';
-              (document.head || document.documentElement).appendChild(s);
-            }
+            const ensureViewport = function() {
+              const head = document.head || document.documentElement;
+              if (!head) return;
+              let vp = document.querySelector('meta[name="viewport"]');
+              if (!vp) {
+                vp = document.createElement('meta');
+                vp.setAttribute('name', 'viewport');
+                head.appendChild(vp);
+              }
+              vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+              if (!document.getElementById('feurtok-early-dark')) {
+                const s = document.createElement('style');
+                s.id = 'feurtok-early-dark';
+                s.textContent = 'html,body{background-color:#0E0E0E!important;color:#F4F4F4!important;color-scheme:dark!important;width:100%!important;max-width:100vw!important;min-width:0!important;overflow-x:hidden!important;}';
+                head.appendChild(s);
+              }
+            };
+            ensureViewport();
+            document.addEventListener('DOMContentLoaded', ensureViewport);
           } catch (_) {}
 
           function isCapturableUrl(url) {
@@ -267,6 +280,59 @@ object TikTokScriptBuilder {
                 try {
                   if (window.FeurTokBridge && typeof window.FeurTokBridge.onWatchModeChanged === 'function') {
                     window.FeurTokBridge.onWatchModeChanged(!!open);
+                  }
+                } catch (_) {}
+              }
+
+              function notifyBridgeUserProfile(uniqueId) {
+                if (!uniqueId) return;
+                const clean = String(uniqueId).trim().replace(/^@/, '');
+                if (!clean || clean === '_' || clean === 'profile') return;
+                if (window.__feurtokLastReportedUser === clean) return;
+                window.__feurtokLastReportedUser = clean;
+                try {
+                  if (window.FeurTokBridge && typeof window.FeurTokBridge.onUserProfileDetected === 'function') {
+                    window.FeurTokBridge.onUserProfileDetected(clean);
+                  }
+                } catch (_) {}
+              }
+
+              function detectLoggedInUser() {
+                try {
+                  const univ = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                  if (univ && univ.textContent) {
+                    const data = JSON.parse(univ.textContent);
+                    const appCtx = data && data.__DEFAULT_SCOPE__ && data.__DEFAULT_SCOPE__['webapp.app-context'];
+                    const uid = appCtx && appCtx.user && (appCtx.user.uniqueId || appCtx.user.unique_id);
+                    if (uid) {
+                      notifyBridgeUserProfile(uid);
+                      return uid;
+                    }
+                  }
+                } catch (_) {}
+                try {
+                  const navProfile = document.querySelector('a[data-e2e="nav-profile"]');
+                  const href = navProfile ? (navProfile.getAttribute('href') || '') : '';
+                  const m = href.match(/^\/@([^/?#]+)/);
+                  if (m && m[1]) {
+                    const uid = decodeURIComponent(m[1]);
+                    notifyBridgeUserProfile(uid);
+                    return uid;
+                  }
+                } catch (_) {}
+                return window.__feurtokLastReportedUser || '';
+              }
+
+              function ensureMobileViewport() {
+                try {
+                  let vp = document.querySelector('meta[name="viewport"]');
+                  if (!vp && document.head) {
+                    vp = document.createElement('meta');
+                    vp.setAttribute('name', 'viewport');
+                    document.head.appendChild(vp);
+                  }
+                  if (vp) {
+                    vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
                   }
                 } catch (_) {}
               }
@@ -1272,6 +1338,8 @@ object TikTokScriptBuilder {
                   activeFeed.emptySince = Date.now();
                   activeFeed.autoNudgeCount = 0;
                 }
+                ensureMobileViewport();
+                detectLoggedInUser();
                 updateRouteClasses();
                 notifyBridgeUrl();
                 checkBlockedRoutes();
@@ -1364,24 +1432,47 @@ object TikTokScriptBuilder {
             [class*="DivGetApp"] {
               display: none !important;
             }
+            html, body {
+              width: 100% !important;
+              max-width: 100vw !important;
+              min-width: 0 !important;
+              overflow-x: hidden !important;
+            }
             @media (max-width: 780px) {
               [data-e2e="nav-sidebar"],
               [class*="DivSideNavContainer"],
               [class*="SideNavContainer"],
-              [class*="DivLeftContainer"] {
+              [class*="DivHeaderWrapper"],
+              [data-e2e="top-header"] {
                 display: none !important;
               }
-              html.feurtok-search-page [class*="DivMainContainer"],
-              html.feurtok-profile-page [class*="DivMainContainer"],
-              html.feurtok-search-page [class*="DivBodyContainer"],
-              html.feurtok-profile-page [class*="DivBodyContainer"],
-              html.feurtok-search-page main,
-              html.feurtok-profile-page main {
+              #app,
+              main,
+              [class*="DivLayoutContainer"],
+              [class*="DivMainContainer"],
+              [class*="DivBodyContainer"],
+              [class*="DivContentContainer"],
+              [class*="DivShareLayoutMain"],
+              [class*="DivSearchWrapper"],
+              [class*="DivUserContainer"] {
                 margin-left: 0 !important;
-                padding-left: 12px !important;
-                padding-right: 12px !important;
+                margin-right: 0 !important;
+                padding-left: 10px !important;
+                padding-right: 10px !important;
                 width: 100% !important;
                 max-width: 100vw !important;
+                min-width: 0 !important;
+                box-sizing: border-box !important;
+                overflow-x: hidden !important;
+              }
+              html.feurtok-profile-page [data-e2e="user-post-item-list"],
+              html.feurtok-search-page [data-e2e="search_top-item-list"],
+              html.feurtok-search-page [data-e2e="search-video-item-list"] {
+                display: grid !important;
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                gap: 10px !important;
+                width: 100% !important;
+                max-width: 100% !important;
               }
             }
             """.trimIndent()
@@ -1613,9 +1704,12 @@ object TikTokScriptBuilder {
             #feurtok-yt-shell, #feurtok-watch-shell {
               position: fixed !important;
               inset: 0 !important;
+              width: 100% !important;
+              max-width: 100vw !important;
               z-index: 2147483000 !important;
               background: #0E0E0E !important;
               color: #F4F4F4 !important;
+              overflow-x: hidden !important;
               overflow-y: auto !important;
               -webkit-overflow-scrolling: touch !important;
               font-family: -apple-system, BlinkMacSystemFont, "Roboto", sans-serif !important;
@@ -1785,15 +1879,16 @@ object TikTokScriptBuilder {
               display: flex;
               align-items: center;
               justify-content: space-between;
-              gap: 10px;
+              flex-wrap: wrap;
+              gap: 8px;
               margin-top: 22px;
-              padding: 12px;
+              padding: 10px 12px;
               background: #1B1B1B;
               border: 1px solid #3A3A3A;
               border-radius: 24px;
             }
             .ft-page-indicator {
-              font-size: 13px;
+              font-size: 12.5px;
               font-weight: 500;
               color: #ABABAB;
             }
@@ -1802,14 +1897,15 @@ object TikTokScriptBuilder {
               background: #262626;
               color: #F4F4F4;
               border-radius: 999px;
-              padding: 10px 16px;
-              font-size: 13px;
+              padding: 9px 13px;
+              font-size: 12.5px;
               font-weight: 600;
               text-decoration: none;
               cursor: pointer;
               display: inline-flex;
               align-items: center;
               justify-content: center;
+              max-width: 100%;
             }
             .ft-pill-btn:disabled {
               opacity: 0.38;

@@ -72,10 +72,13 @@ class RequestFilterAndScriptTest {
         assertTrue(earlyHook.contains("__feurtokEarlyHookInstalled"))
         assertTrue(earlyHook.contains("__feurtokEarlyBuffer"))
         assertTrue(earlyHook.contains("tiktok_webapp_theme"))
+        assertTrue(earlyHook.contains("width=device-width"))
+        assertTrue(earlyHook.contains("overflow-x:hidden"))
 
         val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
         assertTrue(css.contains("#feurtok-yt-shell"))
         assertTrue(css.contains("#feurtok-watch-shell"))
+        assertTrue(css.contains("overflow-x: hidden !important;"))
         assertTrue(css.contains("#0E0E0E"))
         assertTrue(css.contains("html.feurtok-search-page"))
         assertTrue(css.contains("html.feurtok-profile-page"))
@@ -108,12 +111,18 @@ class RequestFilterAndScriptTest {
     }
 
     @Test
-    fun extractsVideoIdsAndDetectsActiveTab() {
+    fun extractsVideoIdsDetectsTabsAndBuildsSearchUrls() {
         assertEquals("7312345678901234567", RequestFilter.extractVideoId("https://www.tiktok.com/@creator/video/7312345678901234567"))
         assertEquals(NavTab.FYP, RequestFilter.detectActiveTab("https://www.tiktok.com/foryou"))
         assertEquals(NavTab.FOLLOWING, RequestFilter.detectActiveTab("https://www.tiktok.com/following"))
         assertEquals(NavTab.SEARCH, RequestFilter.detectActiveTab("https://www.tiktok.com/search?q=kotlin"))
         assertEquals(NavTab.PROFILE, RequestFilter.detectActiveTab("https://www.tiktok.com/profile"))
+        assertEquals(NavTab.PROFILE, RequestFilter.detectActiveTab("https://www.tiktok.com/@nawa316"))
+        assertEquals(null, RequestFilter.detectActiveTab("https://www.tiktok.com/@nawa316/video/7312345678901234567"))
+
+        assertEquals("https://www.tiktok.com/search?q=android%20kotlin", RequestFilter.buildSearchUrl("android kotlin"))
+        assertEquals("https://www.tiktok.com/@creator", RequestFilter.buildSearchUrl("@creator"))
+        assertEquals(null, RequestFilter.buildSearchUrl("   "))
     }
 
     @Test

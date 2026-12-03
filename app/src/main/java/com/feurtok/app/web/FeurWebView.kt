@@ -33,6 +33,7 @@ class FeurTokJsBridge(
     private val onUrlChangedCallback: (String) -> Unit,
     private val onSurfaceBlockedCallback: (String) -> Unit,
     private val onWatchModeChangedCallback: (Boolean) -> Unit,
+    private val onUserProfileDetectedCallback: (String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -51,5 +52,12 @@ class FeurTokJsBridge(
     @JavascriptInterface
     fun onWatchModeChanged(open: Boolean) {
         mainHandler.post { onWatchModeChangedCallback(open) }
+    }
+
+    @JavascriptInterface
+    fun onUserProfileDetected(uniqueId: String?) {
+        val cleaned = uniqueId?.trim()?.removePrefix("@").orEmpty()
+        if (cleaned.isEmpty()) return
+        mainHandler.post { onUserProfileDetectedCallback(cleaned) }
     }
 }

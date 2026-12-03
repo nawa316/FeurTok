@@ -2,6 +2,7 @@ package com.feurtok.app
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -9,10 +10,13 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -20,6 +24,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -50,18 +55,24 @@ import java.io.ByteArrayInputStream
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var prefs: SharedPreferences
     private lateinit var config: FeurConfig
     private lateinit var timerManager: UnlockTimerManager
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var chromeContainer: LinearLayout
     private lateinit var topBar: LinearLayout
+    private lateinit var searchBarContainer: LinearLayout
+    private lateinit var searchInput: EditText
     private lateinit var settingsButton: TextView
     private lateinit var contentFrame: FrameLayout
     private lateinit var webView: FeurWebView
     private lateinit var blockedOverlay: LinearLayout
     private lateinit var blockedTitle: TextView
     private lateinit var blockedMessage: TextView
+    private lateinit var searchEmptyOverlay: LinearLayout
+    private lateinit var profileOverlay: LinearLayout
+    private lateinit var profileOverlaySubtitle: TextView
     private lateinit var bottomNavBar: LinearLayout
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var floatingTimerPill: FloatingTimerPill
@@ -72,14 +83,16 @@ class MainActivity : AppCompatActivity() {
     private var hasUpdateAvailable: Boolean = false
     private var isWatchModeOpen: Boolean = false
     private var documentStartHookHandler: ScriptHandler? = null
+    private var loggedInUsername: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val prefs = getSharedPreferences(FeurConfig.PREFS_NAME, MODE_PRIVATE)
+        prefs = getSharedPreferences(FeurConfig.PREFS_NAME, MODE_PRIVATE)
         val store = SharedPreferencesStore(prefs)
         config = FeurConfig(store)
         timerManager = UnlockTimerManager(store)
+        loggedInUsername = prefs.getString(KEY_LAST_PROFILE_USER, null)?.takeIf { it.isNotBlank() }
 
         setupWindow()
         buildUi()
@@ -92,8 +105,12 @@ class MainActivity : AppCompatActivity() {
         val initialTab = config.snapshot().effectiveLandingTab()
         activeTab = initialTab
         rebuildBottomNavBar()
-        val initialUrl = extractInitialUrl(intent) ?: initialTab.url
-        navigateToUrl(initialUrl)
+        val intentUrl = extractInitialUrl(intent)
+        if (intentUrl != null) {
+            navigateToUrl(intentUrl)
+        } else {
+            navigateToTab(initialTab)
+        }
 
         if (!config.hasSeenOnboarding()) {
             showOnboardingCard()
@@ -202,7 +219,7 @@ class MainActivity : AppCompatActivity() {
                 MonochromeTokens.CORNER_FULL_DP,
                 MonochromeTokens.CORNER_FULL_DP,
             )
-            setOnClickListener { navigateToTab(NavTab.SEARCH) }
+            setOnClickListener { openSearchTab(focusInput = true) }
         }
 
         settingsButton = TextView(this).apply {
@@ -235,6 +252,9 @@ class MainActivity : AppCompatActivity() {
         )
         topBar.addView(settingsButton)
 
+        // Native monochrome Search bar (shown on Search tab so search works 100% reliably)
+        searchBarContainer = buildNativeSearchBar()
+
         contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -252,11 +272,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         blockedOverlay = buildBlockedOverlay()
+        searchEmptyOverlay = buildSearchEmptyOverlay()
+        profileOverlay = buildProfileOverlay()
         floatingTimerPill = FloatingTimerPill(this, timerManager) {
             applySettingsAndReload()
         }
 
         contentFrame.addView(webView)
+        contentFrame.addView(searchEmptyOverlay)
+        contentFrame.addView(profileOverlay)
         contentFrame.addView(blockedOverlay)
         contentFrame.addView(floatingTimerPill.createView())
 
@@ -282,6 +306,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         chromeContainer.addView(topBar)
+        chromeContainer.addView(searchBarContainer)
         chromeContainer.addView(topDivider)
         chromeContainer.addView(contentFrame)
         chromeContainer.addView(bottomDivider)
@@ -310,6 +335,12 @@ class MainActivity : AppCompatActivity() {
                 bars.right + MonochromeTokens.dp(this, 12f),
                 MonochromeTokens.dp(this, 8f),
             )
+            searchBarContainer.setPadding(
+                bars.left + MonochromeTokens.dp(this, 14f),
+                MonochromeTokens.dp(this, 4f),
+                bars.right + MonochromeTokens.dp(this, 14f),
+                MonochromeTokens.dp(this, 10f),
+            )
             bottomNavBar.setPadding(
                 bars.left + MonochromeTokens.dp(this, 12f),
                 MonochromeTokens.dp(this, 8f),
@@ -319,6 +350,217 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         ViewCompat.requestApplyInsets(chromeContainer)
+    }
+
+    private fun buildNativeSearchBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(MonochromeTokens.SURFACE)
+            visibility = View.GONE
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 14f),
+                MonochromeTokens.dp(this@MainActivity, 4f),
+                MonochromeTokens.dp(this@MainActivity, 14f),
+                MonochromeTokens.dp(this@MainActivity, 10f),
+            )
+        }
+
+        searchInput = EditText(this).apply {
+            hint = "Cari video atau @username…"
+            setHintTextColor(MonochromeTokens.ON_SURFACE_VARIANT)
+            setTextColor(MonochromeTokens.ON_SURFACE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 16f),
+                MonochromeTokens.dp(this@MainActivity, 10f),
+                MonochromeTokens.dp(this@MainActivity, 14f),
+                MonochromeTokens.dp(this@MainActivity, 10f),
+            )
+            background = MonochromeTokens.cardBackground(
+                this@MainActivity,
+                MonochromeTokens.SURFACE_CONTAINER,
+                MonochromeTokens.CORNER_FULL_DP,
+                MonochromeTokens.OUTLINE_VARIANT,
+                1f,
+            )
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                    submitSearchQuery()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        val submitBtn = TextView(this).apply {
+            text = "Cari"
+            setTextColor(MonochromeTokens.ON_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 16f),
+                MonochromeTokens.dp(this@MainActivity, 10f),
+                MonochromeTokens.dp(this@MainActivity, 16f),
+                MonochromeTokens.dp(this@MainActivity, 10f),
+            )
+            background = MonochromeTokens.roundedSurface(
+                this@MainActivity,
+                MonochromeTokens.PRIMARY,
+                MonochromeTokens.CORNER_FULL_DP,
+                MonochromeTokens.CORNER_FULL_DP,
+            )
+            setOnClickListener { submitSearchQuery() }
+        }
+
+        bar.addView(
+            searchInput,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = MonochromeTokens.dp(this@MainActivity, 8f)
+            },
+        )
+        bar.addView(submitBtn)
+        return bar
+    }
+
+    private fun buildSearchEmptyOverlay(): LinearLayout {
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(MonochromeTokens.SURFACE)
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+            )
+            visibility = View.GONE
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = MonochromeTokens.cardBackground(
+                this@MainActivity,
+                MonochromeTokens.SURFACE_CONTAINER,
+                MonochromeTokens.CORNER_XL_DP,
+                MonochromeTokens.OUTLINE_VARIANT,
+                1f,
+            )
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 20f),
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        card.addView(MonochromeTokens.makeTitleLarge(this, "Search TikTok"))
+        card.addView(
+            MonochromeTokens.makeBody(
+                this,
+                "Ketik kata kunci di kotak pencarian di atas untuk mencari video, atau ketik @username untuk langsung membuka profil kreator dalam tampilan monokrom.",
+            ).apply {
+                setPadding(0, MonochromeTokens.dp(this@MainActivity, 10f), 0, MonochromeTokens.dp(this@MainActivity, 18f))
+            }
+        )
+        card.addView(
+            MonochromeTokens.makePillButton(this, "Mulai mengetik", MonochromeTokens.ButtonStyle.FILLED) {
+                focusSearchInput()
+            }
+        )
+        overlay.addView(card)
+        return overlay
+    }
+
+    private fun buildProfileOverlay(): LinearLayout {
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(MonochromeTokens.SURFACE)
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+                MonochromeTokens.dp(this@MainActivity, 28f),
+            )
+            visibility = View.GONE
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = MonochromeTokens.cardBackground(
+                this@MainActivity,
+                MonochromeTokens.SURFACE_CONTAINER,
+                MonochromeTokens.CORNER_XL_DP,
+                MonochromeTokens.OUTLINE_VARIANT,
+                1f,
+            )
+            setPadding(
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 24f),
+                MonochromeTokens.dp(this@MainActivity, 20f),
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        card.addView(MonochromeTokens.makeTitleLarge(this, "Profile"))
+        profileOverlaySubtitle = MonochromeTokens.makeBody(
+            this,
+            "Login ke akun TikTok Anda untuk membuka halaman profil pribadi, atau buka profil kreator mana pun lewat @username.",
+        ).apply {
+            setPadding(0, MonochromeTokens.dp(this@MainActivity, 10f), 0, MonochromeTokens.dp(this@MainActivity, 20f))
+        }
+        card.addView(profileOverlaySubtitle)
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val gap = MonochromeTokens.dp(this, 8f)
+        val loginBtn = MonochromeTokens.makePillButton(
+            this,
+            "Login TikTok",
+            MonochromeTokens.ButtonStyle.FILLED,
+        ) {
+            hideAllOverlays()
+            navigateToUrl("https://www.tiktok.com/login")
+        }
+        val openHandleBtn = MonochromeTokens.makePillButton(
+            this,
+            "Cari @user",
+            MonochromeTokens.ButtonStyle.OUTLINED,
+        ) {
+            openSearchTab(focusInput = true, prefill = "@")
+        }
+        actions.addView(
+            loginBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap },
+        )
+        actions.addView(openHandleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(actions)
+
+        overlay.addView(card)
+        return overlay
     }
 
     private fun buildBlockedOverlay(): LinearLayout {
@@ -407,8 +649,9 @@ class MainActivity : AppCompatActivity() {
         settings.databaseEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
+        // Lock layout viewport width strictly to the phone screen width (prevents horizontal left/right scrolling).
+        settings.useWideViewPort = false
+        settings.loadWithOverviewMode = false
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
         settings.setSupportMultipleWindows(false)
@@ -423,8 +666,7 @@ class MainActivity : AppCompatActivity() {
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
-        // Install fetch/XHR capture hook at document-start BEFORE any TikTok JS executes
-        // so FYP & Following video lists are never missed due to load-order races.
+        // Install fetch/XHR capture hook & viewport lock at document-start BEFORE any TikTok JS executes.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             documentStartHookHandler?.remove()
             documentStartHookHandler = WebViewCompat.addDocumentStartJavaScript(
@@ -443,6 +685,14 @@ class MainActivity : AppCompatActivity() {
                 },
                 onWatchModeChangedCallback = { open ->
                     isWatchModeOpen = open
+                },
+                onUserProfileDetectedCallback = { uniqueId ->
+                    loggedInUsername = uniqueId
+                    prefs.edit().putString(KEY_LAST_PROFILE_USER, uniqueId).apply()
+                    if (activeTab == NavTab.PROFILE && profileOverlay.visibility == View.VISIBLE) {
+                        hideAllOverlays()
+                        navigateToUrl("https://www.tiktok.com/@$uniqueId")
+                    }
                 },
             ),
             "FeurTokBridge",
@@ -477,7 +727,6 @@ class MainActivity : AppCompatActivity() {
                 val uri = Uri.parse(url)
                 val scheme = uri.scheme?.lowercase() ?: return false
                 if (scheme != "http" && scheme != "https") {
-                    // Drop intent://, snssdk1233://, market:// app-hijack redirects.
                     return true
                 }
                 val host = uri.host?.lowercase() ?: return false
@@ -539,12 +788,14 @@ class MainActivity : AppCompatActivity() {
                         exitFullscreenVideo()
                         return
                     }
-                    if (blockedOverlay.visibility == View.VISIBLE) {
-                        hideBlockedOverlay()
+                    if (blockedOverlay.visibility == View.VISIBLE ||
+                        searchEmptyOverlay.visibility == View.VISIBLE ||
+                        profileOverlay.visibility == View.VISIBLE
+                    ) {
+                        hideAllOverlays()
                         navigateToTab(config.snapshot().effectiveLandingTab())
                         return
                     }
-                    // Give FeurTok's in-page Watch View or Pagination a chance to handle Back first.
                     webView.evaluateJavascript(
                         "(function(){return typeof window.__feurtokHandleBack==='function' && window.__feurtokHandleBack();})();"
                     ) { result ->
@@ -562,14 +813,92 @@ class MainActivity : AppCompatActivity() {
 
     private fun navigateToTab(tab: NavTab) {
         activeTab = tab
-        hideBlockedOverlay()
+        hideAllOverlays()
+        updateSearchBarVisibility()
         rebuildBottomNavBar()
-        navigateToUrl(tab.url)
+
+        when (tab) {
+            NavTab.SEARCH -> openSearchTab(focusInput = false)
+            NavTab.PROFILE -> openProfileTab()
+            NavTab.FYP, NavTab.FOLLOWING -> navigateToUrl(tab.url)
+        }
+    }
+
+    private fun openSearchTab(focusInput: Boolean, prefill: String? = null) {
+        activeTab = NavTab.SEARCH
+        hideAllOverlays()
+        updateSearchBarVisibility()
+        rebuildBottomNavBar()
+
+        if (prefill != null) {
+            searchInput.setText(prefill)
+            searchInput.setSelection(prefill.length)
+        }
+
+        val currentUrl = webView.url ?: ""
+        val hasActiveSearchResults = currentUrl.contains("/search?q=") && prefill == null
+        if (!hasActiveSearchResults) {
+            searchEmptyOverlay.visibility = View.VISIBLE
+        }
+        if (focusInput) {
+            focusSearchInput()
+        }
+    }
+
+    private fun openProfileTab() {
+        val handle = loggedInUsername
+        if (!handle.isNullOrBlank()) {
+            hideAllOverlays()
+            navigateToUrl("https://www.tiktok.com/@$handle")
+            return
+        }
+        // Try detecting the logged-in user live from WebView before falling back to the Sign-in card.
+        webView.evaluateJavascript(
+            "(function(){try{var u=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');if(u){var d=JSON.parse(u.textContent);var id=d&&d.__DEFAULT_SCOPE__&&d.__DEFAULT_SCOPE__['webapp.app-context']&&d.__DEFAULT_SCOPE__['webapp.app-context'].user&&d.__DEFAULT_SCOPE__['webapp.app-context'].user.uniqueId;if(id)return id;}var a=document.querySelector('a[data-e2e=\"nav-profile\"]');if(a){var m=(a.getAttribute('href')||'').match(/^\\/@([^/?#]+)/);if(m)return m[1];}}catch(e){}return '';})();"
+        ) { raw ->
+            val cleaned = raw?.trim()?.trim('"')?.removePrefix("@").orEmpty()
+            if (cleaned.isNotBlank() && cleaned != "null") {
+                loggedInUsername = cleaned
+                prefs.edit().putString(KEY_LAST_PROFILE_USER, cleaned).apply()
+                hideAllOverlays()
+                navigateToUrl("https://www.tiktok.com/@$cleaned")
+            } else {
+                profileOverlay.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun submitSearchQuery() {
+        val query = searchInput.text?.toString().orEmpty()
+        val url = RequestFilter.buildSearchUrl(query) ?: return
+        hideKeyboard()
+        hideAllOverlays()
+        if (url.contains("/@") && !url.contains("/search?")) {
+            activeTab = NavTab.PROFILE
+            updateSearchBarVisibility()
+            rebuildBottomNavBar()
+        }
+        navigateToUrl(url)
+    }
+
+    private fun focusSearchInput() {
+        searchInput.requestFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+    }
+
+    private fun updateSearchBarVisibility() {
+        searchBarContainer.visibility = if (activeTab == NavTab.SEARCH) View.VISIBLE else View.GONE
     }
 
     private fun navigateToUrl(url: String) {
         if (!evaluateAndApplyNavigation(url)) {
-            hideBlockedOverlay()
+            hideAllOverlays()
             webView.loadUrl(url)
         }
     }
@@ -604,6 +933,7 @@ class MainActivity : AppCompatActivity() {
         val detected = RequestFilter.detectActiveTab(url)
         if (detected != null && detected != activeTab) {
             activeTab = detected
+            updateSearchBarVisibility()
             rebuildBottomNavBar()
         }
         val snap = config.snapshot()
@@ -732,6 +1062,12 @@ class MainActivity : AppCompatActivity() {
         blockedOverlay.visibility = View.GONE
     }
 
+    private fun hideAllOverlays() {
+        blockedOverlay.visibility = View.GONE
+        searchEmptyOverlay.visibility = View.GONE
+        profileOverlay.visibility = View.GONE
+    }
+
     private fun updateSettingsBadge() {
         settingsButton.text = if (hasUpdateAvailable) "Settings •" else "Settings"
     }
@@ -776,5 +1112,9 @@ class MainActivity : AppCompatActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return null
         val data = intent.dataString ?: return null
         return data.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    companion object {
+        private const val KEY_LAST_PROFILE_USER = "last_profile_username"
     }
 }

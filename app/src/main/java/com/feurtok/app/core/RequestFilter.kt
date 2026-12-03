@@ -196,10 +196,27 @@ object RequestFilter {
         return when {
             path == "/following" || path.startsWith("/following/") -> NavTab.FOLLOWING
             path == "/search" || path.startsWith("/search/") -> NavTab.SEARCH
-            path == "/profile" || path.startsWith("/profile/") -> NavTab.PROFILE
+            path == "/profile" || path.startsWith("/profile/") || (path.startsWith("/@") && !path.contains("/video/")) -> NavTab.PROFILE
             isFypPath(path) -> NavTab.FYP
             else -> null
         }
+    }
+
+    /**
+     * Converts a user search input into a TikTok URL.
+     * Queries starting with '@' navigate directly to that creator's profile.
+     */
+    fun buildSearchUrl(rawQuery: String): String? {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return null
+        if (q.startsWith("@") && !q.contains(" ")) {
+            val handle = q.removePrefix("@").trim()
+            if (handle.isNotEmpty()) {
+                return "https://www.tiktok.com/@$handle"
+            }
+        }
+        val encoded = java.net.URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+        return "https://www.tiktok.com/search?q=$encoded"
     }
 
     fun isTikTokHost(host: String): Boolean {
