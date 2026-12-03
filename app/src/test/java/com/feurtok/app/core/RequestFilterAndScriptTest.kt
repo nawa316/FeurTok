@@ -67,11 +67,19 @@ class RequestFilterAndScriptTest {
     }
 
     @Test
-    fun scriptBuilderIncludesYouTubeGridPaginationAndWatchView() {
+    fun scriptBuilderIncludesYouTubeGridPaginationWatchViewAndMonochromePages() {
+        val earlyHook = TikTokScriptBuilder.buildDocumentStartHookScript()
+        assertTrue(earlyHook.contains("__feurtokEarlyHookInstalled"))
+        assertTrue(earlyHook.contains("__feurtokEarlyBuffer"))
+        assertTrue(earlyHook.contains("tiktok_webapp_theme"))
+
         val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
         assertTrue(css.contains("#feurtok-yt-shell"))
         assertTrue(css.contains("#feurtok-watch-shell"))
         assertTrue(css.contains("#0E0E0E"))
+        assertTrue(css.contains("html.feurtok-search-page"))
+        assertTrue(css.contains("html.feurtok-profile-page"))
+        assertTrue(css.contains("--tux-colorBGPrimary: #0E0E0E"))
         assertTrue(css.contains("a[href^=\"/live\"]"))
         assertFalse(css.contains("[data-e2e=\"comment-list\"]"))
 
@@ -92,7 +100,9 @@ class RequestFilterAndScriptTest {
         )
         assertTrue(script.contains("Muat Berikutnya"))
         assertTrue(script.contains("Rekomendasi Selanjutnya"))
-        assertTrue(script.contains("shouldGateFeedRequest"))
+        assertTrue(script.contains("__feurtokShouldGateUrl"))
+        assertTrue(script.contains("extractVideoObjects"))
+        assertTrue(script.contains("extractFromReactFiber"))
         assertTrue(script.contains("hideOpenAppPrompts"))
         assertTrue(script.contains("pageBatchSize: 12"))
     }

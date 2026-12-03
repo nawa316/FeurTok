@@ -1,24 +1,131 @@
 package com.feurtok.app.core
 
 /**
- * Builds the runtime CSS + JavaScript payload injected into tiktok.com.
+ * Builds the runtime CSS + JavaScript payloads injected into tiktok.com.
  *
- * Core innovation of FeurTok:
- * Transforms TikTok's mindless vertical infinite-scrolling FYP into a YouTube-style
- * intentional browsing experience:
- *  1. Captures real TikTok feed items from SSR hydration JSON, live XHR/fetch responses,
- *     and DOM fallback scanning.
- *  2. Stops background auto-playing videos and gates further infinite-scroll API fetches
- *     unless the user explicitly clicks "Muat Berikutnya" (Load Next Page).
- *  3. Renders a responsive monochrome YouTube-style thumbnail grid (2-4 cols or 1-col)
- *     with explicit Previous / Next pagination and duration filters.
- *  4. Opens clicked videos in a non-swipe YouTube-style Watch View with clean playback
- *     controls (speed, scrub, fullscreen, no auto-advance) and a finite "Up Next"
- *     ("Rekomendasi Selanjutnya") list below (portrait) or beside (landscape) the player.
- *  5. Yields gracefully to native TikTok login or verification dialogs so users can sign in
- *     or verify normally without interference.
+ * Architecture (two-stage, zero race condition):
+ *  1. [buildDocumentStartHookScript] is registered via WebViewCompat.addDocumentStartJavaScript
+ *     so it runs BEFORE any TikTok JavaScript executes. It wraps `window.fetch` and
+ *     `XMLHttpRequest` immediately, buffering every feed JSON response into
+ *     `window.__feurtokEarlyBuffer` and enforcing the anti-infinite-scroll gate per feed.
+ *  2. [buildInjectionScript] injects monochrome CSS (covering FYP grid, Watch View,
+ *     Search, and Profile pages) and mounts the YouTube-style paginated FYP/Following grid
+ *     plus non-swipe Watch View with finite "Rekomendasi Selanjutnya" recommendations.
  */
 object TikTokScriptBuilder {
+
+    /**
+     * Lightweight hook script meant to execute at document-start (before TikTok's bundles load).
+     * Idempotent so it is safe even if called more than once.
+     */
+    fun buildDocumentStartHookScript(): String = """
+        (function() {
+          if (window.__feurtokEarlyHookInstalled) return;
+          window.__feurtokEarlyHookInstalled = true;
+
+          window.__feurtokEarlyBuffer = window.__feurtokEarlyBuffer || [];
+          window.__feurtokAuthRequired = false;
+
+          // Hint TikTok web toward dark mode natively before its React root mounts
+          // and prevent any initial white flash on FYP, Search, or Profile navigation.
+          try {
+            localStorage.setItem('tiktok_webapp_theme', 'dark');
+            localStorage.setItem('webapp_theme', 'dark');
+            if (!document.getElementById('feurtok-early-dark')) {
+              const s = document.createElement('style');
+              s.id = 'feurtok-early-dark';
+              s.textContent = 'html,body{background-color:#0E0E0E!important;color:#F4F4F4!important;color-scheme:dark!important;}';
+              (document.head || document.documentElement).appendChild(s);
+            }
+          } catch (_) {}
+
+          function isCapturableUrl(url) {
+            const u = String(url || '').toLowerCase();
+            return u.includes('/api/recommend/item_list') ||
+              u.includes('/api/following/item_list') ||
+              u.includes('/api/related/item_list') ||
+              u.includes('/api/explore/item_list') ||
+              u.includes('/api/post/item_list') ||
+              u.includes('/api/search/') ||
+              u.includes('/api/item/detail') ||
+              u.includes('/node/share/discover');
+          }
+
+          function isPaginatedFeedUrl(url) {
+            const u = String(url || '').toLowerCase();
+            return u.includes('/api/recommend/item_list') || u.includes('/api/following/item_list');
+          }
+
+          function shouldGateEarly(url) {
+            if (typeof window.__feurtokShouldGateUrl === 'function') {
+              return window.__feurtokShouldGateUrl(url);
+            }
+            return false;
+          }
+
+          function pushEarlyPayload(json, url) {
+            if (!json || typeof json !== 'object') return;
+            if (typeof window.__feurtokIngestPayload === 'function') {
+              window.__feurtokIngestPayload(json, url);
+            } else {
+              window.__feurtokEarlyBuffer.push({ json: json, url: String(url || '') });
+              if (window.__feurtokEarlyBuffer.length > 40) {
+                window.__feurtokEarlyBuffer.shift();
+              }
+            }
+          }
+
+          const origFetch = window.fetch;
+          if (typeof origFetch === 'function') {
+            window.fetch = function(input, init) {
+              const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              if (isPaginatedFeedUrl(url) && shouldGateEarly(url)) {
+                return Promise.resolve(new Response(JSON.stringify({ statusCode: 0, itemList: [], hasMore: true }), {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' }
+                }));
+              }
+              return origFetch.apply(this, arguments).then(function(resp) {
+                if (isCapturableUrl(url)) {
+                  try {
+                    resp.clone().json().then(function(j) { pushEarlyPayload(j, url); }).catch(function() {});
+                  } catch (_) {}
+                }
+                return resp;
+              });
+            };
+          }
+
+          const origXhrOpen = XMLHttpRequest.prototype.open;
+          const origXhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.open = function(method, url) {
+            this.__feurtokUrl = String(url || '');
+            return origXhrOpen.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function() {
+            const url = this.__feurtokUrl || '';
+            if (isPaginatedFeedUrl(url) && shouldGateEarly(url)) {
+              try {
+                Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+                Object.defineProperty(this, 'status', { value: 200, configurable: true });
+                Object.defineProperty(this, 'responseText', { value: '{"statusCode":0,"itemList":[],"hasMore":true}', configurable: true });
+                if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
+                if (typeof this.onload === 'function') this.onload();
+              } catch (_) {}
+              return;
+            }
+            if (isCapturableUrl(url)) {
+              this.addEventListener('load', function() {
+                try {
+                  const json = JSON.parse(this.responseText);
+                  pushEarlyPayload(json, url);
+                } catch (_) {}
+              });
+            }
+            return origXhrSend.apply(this, arguments);
+          };
+        })();
+    """.trimIndent()
 
     fun buildInjectionScript(
         effectiveBlocked: Set<Surface>,
@@ -28,6 +135,7 @@ object TikTokScriptBuilder {
         forcePureDark: Boolean,
         backgroundPlayback: Boolean,
     ): String {
+        val earlyHook = buildDocumentStartHookScript()
         val css = buildCss(effectiveBlocked, forcePureDark)
         val escapedCss = css
             .replace("\\", "\\\\")
@@ -48,6 +156,7 @@ object TikTokScriptBuilder {
         val safeBatchSize = pageBatchSize.coerceIn(FeurConfig.MIN_PAGE_BATCH_SIZE, FeurConfig.MAX_PAGE_BATCH_SIZE)
 
         return """
+            $earlyHook
             (function() {
               const STYLE_ID = 'feurtok-injected-style';
               let styleEl = document.getElementById(STYLE_ID);
@@ -83,19 +192,32 @@ object TikTokScriptBuilder {
               }
               window.__feurtokInstalled = true;
 
-              // --- State ---
+              // --- Isolated Per-Feed State (FYP vs Following never collide!) ---
+              function createFeedState() {
+                return {
+                  items: [],
+                  itemMap: Object.create(null),
+                  page: 1,
+                  allowFetchUntil: Date.now() + 18000,
+                  loadingNext: false,
+                  authRequired: false,
+                  emptySince: Date.now(),
+                  autoNudgeCount: 0
+                };
+              }
+
               const state = {
-                pool: [],
-                poolMap: Object.create(null),
+                feeds: {
+                  fyp: createFeedState(),
+                  following: createFeedState()
+                },
+                allMap: Object.create(null),
                 relatedPool: [],
-                page: 1,
                 durationFilter: 'all', // all | short | medium | long
                 watchVideo: null,
                 watchSpeed: 1.0,
                 watchLoop: false,
                 nativeBypass: false,
-                loadingNext: false,
-                allowFeedFetchUntil: Date.now() + 10000,
                 lastPath: location.pathname
               };
               window.__feurtokState = state;
@@ -149,7 +271,7 @@ object TikTokScriptBuilder {
                 } catch (_) {}
               }
 
-              // --- Helpers ---
+              // --- Route & Feed Helpers ---
               function escHtml(str) {
                 return String(str || '')
                   .replace(/&/g, '&amp;')
@@ -176,51 +298,109 @@ object TikTokScriptBuilder {
                 return String(n);
               }
 
-              function isFeedRoute(pathname) {
-                const p = (pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
-                return p === '/' || p === '/foryou' || p === '/following' || p === '/en' || p === '/id';
-              }
-
               function isFollowingRoute(pathname) {
                 const p = (pathname || '/').toLowerCase();
                 return p === '/following' || p.startsWith('/following/');
               }
 
+              function isFypRoute(pathname) {
+                const p = (pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+                return p === '/' || p === '/foryou' || p === '/en' || p === '/id';
+              }
+
+              function isFeedRoute(pathname) {
+                return isFypRoute(pathname) || isFollowingRoute(pathname);
+              }
+
+              function currentFeedKey() {
+                return isFollowingRoute(location.pathname) ? 'following' : 'fyp';
+              }
+
+              function currentFeedState() {
+                return state.feeds[currentFeedKey()];
+              }
+
+              function isSearchRoute(pathname) {
+                const p = (pathname || '/').toLowerCase();
+                return p === '/search' || p.startsWith('/search/');
+              }
+
+              function isProfileRoute(pathname) {
+                const p = (pathname || '/').toLowerCase();
+                return p === '/profile' || p.startsWith('/profile/') || (p.startsWith('/@') && !p.includes('/video/'));
+              }
+
+              function updateRouteClasses() {
+                const root = document.documentElement;
+                if (!root) return;
+                root.classList.toggle('feurtok-dark', !!window.__feurtokCfg.forcePureDark);
+                root.classList.toggle('feurtok-search-page', isSearchRoute(location.pathname));
+                root.classList.toggle('feurtok-profile-page', isProfileRoute(location.pathname));
+              }
+
+              // Yield ONLY to real login pages or verification challenges (not generic dismissible promo modals).
               function isAuthOrVerifyPresent() {
                 const p = (location.pathname || '').toLowerCase();
-                if (p.startsWith('/login') || p.startsWith('/signup')) return true;
-                if (document.querySelector('#tiktok-verify-ele, .captcha_verify_container, [id*="captcha"], [class*="verify-bar"], [data-e2e="login-modal"], [data-e2e="modal-close-inner-button"]')) {
+                if (p.startsWith('/login') || p.startsWith('/signup') || p.startsWith('/passport')) return true;
+                if (document.querySelector('#tiktok-verify-ele, .captcha_verify_container, iframe[src*="captcha"], iframe[src*="verify"]')) {
                   return true;
                 }
                 return false;
               }
 
+              // --- Robust Multi-Source Video Extraction ---
+              function pickFirstUrl(val) {
+                if (!val) return '';
+                if (typeof val === 'string') return val;
+                if (Array.isArray(val)) {
+                  for (let i = 0; i < val.length; i++) {
+                    if (typeof val[i] === 'string' && val[i].startsWith('http')) return val[i];
+                  }
+                }
+                if (typeof val === 'object') {
+                  if (Array.isArray(val.url_list) && val.url_list.length) return pickFirstUrl(val.url_list);
+                  if (Array.isArray(val.UrlList) && val.UrlList.length) return pickFirstUrl(val.UrlList);
+                }
+                return '';
+              }
+
               function normalizeItem(raw, source) {
                 if (!raw || typeof raw !== 'object') return null;
-                const id = String(raw.id || raw.aweme_id || '').trim();
-                if (!id || id.length < 6) return null;
-                if (window.__feurtokCfg.blockAds && (raw.isAd || raw.adAuthorization || raw.adLabelVersion)) {
+                const id = String(raw.id || raw.aweme_id || raw.itemId || '').trim();
+                if (!/^\d{6,}$/.test(id)) return null;
+                if (window.__feurtokCfg.blockAds && (raw.isAd || raw.adAuthorization || raw.adLabelVersion || raw.is_ads)) {
                   return null;
                 }
-                if (window.__feurtokCfg.blockLive && (raw.liveRoomInfo || raw.roomId || raw.cellRoom)) {
+                if (window.__feurtokCfg.blockLive && (raw.liveRoomInfo || raw.roomId || raw.cellRoom || raw.isLive)) {
                   return null;
                 }
-                const author = raw.author || {};
-                const uniqueId = String(author.uniqueId || author.unique_id || 'creator').trim();
-                const nickname = String(author.nickname || uniqueId).trim();
-                const avatar = author.avatarThumb || author.avatarMedium || author.avatarLarger || '';
+                const author = raw.author || raw.authorInfo || {};
+                const uniqueId = String(author.uniqueId || author.unique_id || raw.authorUniqueId || 'creator').trim();
+                const nickname = String(author.nickname || author.nickName || uniqueId).trim();
+                const avatar = pickFirstUrl(author.avatarThumb) || pickFirstUrl(author.avatar_thumb) ||
+                  pickFirstUrl(author.avatarMedium) || pickFirstUrl(author.avatarLarger) || '';
                 const video = raw.video || {};
-                const cover = video.cover || video.originCover || video.dynamicCover || video.reflowCover || '';
-                const playAddr = video.playAddr || video.downloadAddr ||
-                  (video.bitrateInfo && video.bitrateInfo[0] && video.bitrateInfo[0].PlayAddr && video.bitrateInfo[0].PlayAddr.UrlList && video.bitrateInfo[0].PlayAddr.UrlList[0]) || '';
-                const duration = Number(video.duration || 0);
-                const stats = raw.stats || raw.statsV2 || {};
-                const views = Number(stats.playCount || 0);
-                const likes = Number(stats.diggCount || 0);
-                const comments = Number(stats.commentCount || 0);
+                const cover = pickFirstUrl(video.cover) || pickFirstUrl(video.originCover) ||
+                  pickFirstUrl(video.origin_cover) || pickFirstUrl(video.dynamicCover) ||
+                  pickFirstUrl(video.reflowCover) || pickFirstUrl(raw.cover) || '';
+                let playAddr = pickFirstUrl(video.playAddr) || pickFirstUrl(video.play_addr) ||
+                  pickFirstUrl(video.downloadAddr) || pickFirstUrl(video.download_addr) || '';
+                if (!playAddr && Array.isArray(video.bitrateInfo)) {
+                  for (let i = 0; i < video.bitrateInfo.length; i++) {
+                    const bi = video.bitrateInfo[i];
+                    const cand = pickFirstUrl(bi && bi.PlayAddr);
+                    if (cand) { playAddr = cand; break; }
+                  }
+                }
+                const rawDur = Number(video.duration || raw.duration || 0);
+                const duration = rawDur > 10000 ? Math.round(rawDur / 1000) : rawDur;
+                const stats = raw.stats || raw.statsV2 || raw.statistics || {};
+                const views = Number(stats.playCount || stats.play_count || 0);
+                const likes = Number(stats.diggCount || stats.digg_count || 0);
+                const comments = Number(stats.commentCount || stats.comment_count || 0);
                 const music = raw.music || {};
                 const musicTitle = String(music.title || '').trim();
-                const desc = String(raw.desc || '').trim() || ('Video by @' + uniqueId);
+                const desc = String(raw.desc || raw.title || '').trim() || ('Video by @' + uniqueId);
                 const webUrl = 'https://www.tiktok.com/@' + encodeURIComponent(uniqueId) + '/video/' + encodeURIComponent(id);
 
                 return {
@@ -228,87 +408,180 @@ object TikTokScriptBuilder {
                   desc: desc,
                   uniqueId: uniqueId,
                   nickname: nickname,
-                  avatar: typeof avatar === 'string' ? avatar : '',
-                  cover: typeof cover === 'string' ? cover : '',
-                  playAddr: typeof playAddr === 'string' ? playAddr : '',
+                  avatar: avatar,
+                  cover: cover,
+                  playAddr: playAddr,
                   duration: duration,
                   views: views,
                   likes: likes,
                   comments: comments,
                   musicTitle: musicTitle,
                   webUrl: webUrl,
-                  source: source || 'fyp'
+                  source: source || currentFeedKey()
                 };
               }
 
+              // Deep-walk any TikTok JSON response (up to depth 6) to find video item structs reliably.
+              function extractVideoObjects(root, maxDepth) {
+                const results = [];
+                const visited = new Set();
+                function walk(node, depth) {
+                  if (!node || typeof node !== 'object' || depth > maxDepth) return;
+                  if (visited.has(node)) return;
+                  visited.add(node);
+
+                  if (Array.isArray(node)) {
+                    for (let i = 0; i < node.length; i++) {
+                      walk(node[i], depth + 1);
+                    }
+                    return;
+                  }
+
+                  const hasId = (typeof node.id === 'string' || typeof node.id === 'number' || typeof node.aweme_id === 'string');
+                  const hasVideo = node.video && typeof node.video === 'object';
+                  const hasAuthor = node.author && typeof node.author === 'object';
+                  if (hasId && (hasVideo || hasAuthor)) {
+                    results.push(node);
+                    return;
+                  }
+
+                  const keys = Object.keys(node);
+                  for (let i = 0; i < keys.length; i++) {
+                    const k = keys[i];
+                    if (k === 'author' || k === 'music' || k === 'stats' || k === 'challenges' || k === 'textExtra') continue;
+                    walk(node[k], depth + 1);
+                  }
+                }
+                walk(root, 0);
+                return results;
+              }
+
+              function mergeIntoMap(targetMap, targetList, item) {
+                if (!targetMap[item.id]) {
+                  targetMap[item.id] = item;
+                  targetList.push(item);
+                  return true;
+                }
+                const existing = targetMap[item.id];
+                if (!existing.playAddr && item.playAddr) existing.playAddr = item.playAddr;
+                if (!existing.cover && item.cover) existing.cover = item.cover;
+                if (!existing.avatar && item.avatar) existing.avatar = item.avatar;
+                if (!existing.duration && item.duration) existing.duration = item.duration;
+                if (!existing.views && item.views) existing.views = item.views;
+                if (!existing.likes && item.likes) existing.likes = item.likes;
+                if (existing.desc.startsWith('Video by @') && item.desc && !item.desc.startsWith('Video by @')) {
+                  existing.desc = item.desc;
+                }
+                return false;
+              }
+
               function addItems(rawList, source) {
-                if (!Array.isArray(rawList)) return 0;
-                let added = 0;
+                if (!Array.isArray(rawList) || rawList.length === 0) return 0;
+                let addedToActive = 0;
                 for (let i = 0; i < rawList.length; i++) {
                   const item = normalizeItem(rawList[i], source);
                   if (!item) continue;
+
+                  // Keep global lookup enriched for Watch View & link interception
+                  if (!state.allMap[item.id]) {
+                    state.allMap[item.id] = item;
+                  } else {
+                    const ex = state.allMap[item.id];
+                    if (!ex.playAddr && item.playAddr) ex.playAddr = item.playAddr;
+                    if (!ex.cover && item.cover) ex.cover = item.cover;
+                    if (!ex.avatar && item.avatar) ex.avatar = item.avatar;
+                  }
+
                   if (source === 'related') {
                     if (!state.relatedPool.some(x => x.id === item.id)) {
                       state.relatedPool.push(item);
                     }
+                    continue;
                   }
-                  if (!state.poolMap[item.id]) {
-                    state.poolMap[item.id] = item;
-                    state.pool.push(item);
-                    added++;
-                  } else {
-                    // Enrich existing DOM-scraped item with richer API metadata
-                    const existing = state.poolMap[item.id];
-                    if (!existing.playAddr && item.playAddr) existing.playAddr = item.playAddr;
-                    if (!existing.cover && item.cover) existing.cover = item.cover;
-                    if (!existing.avatar && item.avatar) existing.avatar = item.avatar;
-                    if (!existing.duration && item.duration) existing.duration = item.duration;
-                    if (!existing.views && item.views) existing.views = item.views;
-                    if (!existing.likes && item.likes) existing.likes = item.likes;
+
+                  if (source === 'fyp' || source === 'following') {
+                    const feed = state.feeds[source];
+                    const didAdd = mergeIntoMap(feed.itemMap, feed.items, item);
+                    if (didAdd && source === currentFeedKey()) {
+                      addedToActive++;
+                    }
                   }
                 }
-                if (added > 0) {
-                  state.loadingNext = false;
+
+                if (addedToActive > 0) {
+                  const activeFeed = currentFeedState();
+                  activeFeed.loadingNext = false;
+                  activeFeed.authRequired = false;
                   renderShell();
                 }
-                return added;
+                return addedToActive;
+              }
+
+              function classifySourceFromUrl(url) {
+                const u = String(url || '').toLowerCase();
+                if (u.includes('/related/')) return 'related';
+                if (u.includes('/following/') || u.includes('from_page=following')) return 'following';
+                if (u.includes('/recommend/') || u.includes('/explore/') || u.includes('/discover')) {
+                  return isFollowingRoute(location.pathname) ? 'following' : 'fyp';
+                }
+                if (u.includes('/search/')) return 'search';
+                if (u.includes('/post/')) return 'profile';
+                return currentFeedKey();
               }
 
               function ingestJsonPayload(json, url) {
                 if (!json || typeof json !== 'object') return;
-                const u = String(url || '').toLowerCase();
-                const source = u.includes('/related/') ? 'related'
-                  : u.includes('/following/') ? 'following'
-                  : u.includes('/search/') ? 'search'
-                  : 'fyp';
+                const source = classifySourceFromUrl(url);
 
-                if (Array.isArray(json.itemList)) {
-                  addItems(json.itemList, source);
+                // Detect logged-out Following API responses so we can offer a clean Sign-in button
+                if (source === 'following') {
+                  const sc = Number(json.statusCode || json.status_code || 0);
+                  const list = json.itemList || json.aweme_list || [];
+                  if ((sc === 10201 || sc === 100004 || sc === 8 || sc === 2483) && list.length === 0) {
+                    state.feeds.following.authRequired = true;
+                    state.feeds.following.loadingNext = false;
+                    renderShell();
+                  }
                 }
-                if (Array.isArray(json.data)) {
-                  const unwrapped = json.data.map(d => (d && d.item) ? d.item : d).filter(Boolean);
-                  addItems(unwrapped, source);
-                }
-                if (json.itemInfo && json.itemInfo.itemStruct) {
-                  addItems([json.itemInfo.itemStruct], source);
+
+                const extracted = extractVideoObjects(json, 6);
+                if (extracted.length > 0) {
+                  addItems(extracted, source);
                 }
               }
 
+              window.__feurtokIngestPayload = ingestJsonPayload;
+
+              // Drain anything captured by document-start hook before this script ran!
+              if (Array.isArray(window.__feurtokEarlyBuffer) && window.__feurtokEarlyBuffer.length > 0) {
+                const buffered = window.__feurtokEarlyBuffer.splice(0, window.__feurtokEarlyBuffer.length);
+                for (let i = 0; i < buffered.length; i++) {
+                  ingestJsonPayload(buffered[i].json, buffered[i].url);
+                }
+              }
+
+              // Per-feed anti-infinite-scroll fetch gate
+              window.__feurtokShouldGateUrl = function(url) {
+                if (!window.__feurtokCfg.blockInfiniteScroll) return false;
+                if (state.nativeBypass) return false;
+                const source = classifySourceFromUrl(url);
+                if (source !== 'fyp' && source !== 'following') return false;
+                const feed = state.feeds[source];
+                const minNeeded = feed.page * window.__feurtokCfg.pageBatchSize;
+                // NEVER gate until the current page actually has enough videos!
+                if (feed.items.length < minNeeded) return false;
+                if (Date.now() <= feed.allowFetchUntil) return false;
+                return true;
+              };
+
               function harvestSsrData() {
+                const src = currentFeedKey();
                 try {
                   const univ = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
                   if (univ && univ.textContent) {
                     const data = JSON.parse(univ.textContent);
-                    const def = data && data.__DEFAULT_SCOPE__;
-                    if (def) {
-                      const keys = Object.keys(def);
-                      for (let i = 0; i < keys.length; i++) {
-                        const sec = def[keys[i]];
-                        if (!sec || typeof sec !== 'object') continue;
-                        if (Array.isArray(sec.itemList)) addItems(sec.itemList, 'fyp');
-                        if (sec.itemInfo && sec.itemInfo.itemStruct) addItems([sec.itemInfo.itemStruct], 'fyp');
-                      }
-                    }
+                    const extracted = extractVideoObjects(data, 6);
+                    if (extracted.length > 0) addItems(extracted, src);
                   }
                 } catch (_) {}
 
@@ -316,30 +589,81 @@ object TikTokScriptBuilder {
                   const sigi = document.getElementById('SIGI_STATE');
                   if (sigi && sigi.textContent) {
                     const data = JSON.parse(sigi.textContent);
-                    if (data && data.ItemModule && typeof data.ItemModule === 'object') {
-                      addItems(Object.values(data.ItemModule), 'fyp');
-                    }
+                    const extracted = extractVideoObjects(data, 5);
+                    if (extracted.length > 0) addItems(extracted, src);
                   }
                 } catch (_) {}
               }
 
+              // React Fiber + DOM fallback harvester (extracts items even from mobile cards without <a> links)
+              function extractFromReactFiber(el) {
+                if (!el) return null;
+                try {
+                  const keys = Object.keys(el);
+                  let fiber = null;
+                  for (let i = 0; i < keys.length; i++) {
+                    if (keys[i].startsWith('__reactFiber') || keys[i].startsWith('__reactInternalInstance')) {
+                      fiber = el[keys[i]];
+                      break;
+                    }
+                  }
+                  let cur = fiber;
+                  for (let depth = 0; cur && depth < 12; depth++) {
+                    const p = cur.memoizedProps || cur.pendingProps;
+                    if (p && typeof p === 'object') {
+                      const cand = p.item || p.aweme || p.videoData || p.data || p.itemInfo;
+                      if (cand && typeof cand === 'object' && (cand.id || cand.aweme_id) && (cand.video || cand.author)) {
+                        return cand;
+                      }
+                    }
+                    cur = cur.return;
+                  }
+                } catch (_) {}
+                return null;
+              }
+
               function harvestDomFallback() {
-                const cards = document.querySelectorAll(
-                  '[data-e2e="recommend-list-item-container"], [data-e2e="explore-item"], [data-e2e="user-post-item"], article'
+                if (!isFeedRoute(location.pathname) && !location.pathname.includes('/video/')) return;
+                const src = currentFeedKey();
+                const nodes = document.querySelectorAll(
+                  '[data-e2e="recommend-list-item-container"], [data-e2e="explore-item"], [data-e2e="user-post-item"], article, [id^="xgwrapper-"], video'
                 );
                 const extracted = [];
-                for (let i = 0; i < cards.length; i++) {
-                  const el = cards[i];
+                for (let i = 0; i < nodes.length; i++) {
+                  const el = nodes[i];
                   if (el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
-                  const link = el.querySelector('a[href*="/video/"]');
+
+                  // 1. Try React Fiber first (gives full rich TikTok metadata!)
+                  const fiberItem = extractFromReactFiber(el);
+                  if (fiberItem) {
+                    extracted.push(fiberItem);
+                    continue;
+                  }
+
+                  // 2. Fallback to DOM attributes (links or xgwrapper-<idx>-<videoId>)
+                  let id = '';
+                  let uniqueId = 'creator';
+                  const link = el.querySelector ? el.querySelector('a[href*="/video/"]') : null;
                   const href = link ? (link.getAttribute('href') || '') : '';
                   const m = href.match(/\/@([^/]+)\/video\/(\d{6,})/);
-                  const id = m ? m[2] : '';
-                  if (!id || state.poolMap[id]) continue;
-                  const uniqueId = m ? decodeURIComponent(m[1]) : 'creator';
-                  const img = el.querySelector('img[src^="http"]');
-                  const video = el.querySelector('video');
-                  const descEl = el.querySelector('[data-e2e="video-desc"], [data-e2e="browse-video-desc"], h1, p');
+                  if (m) {
+                    uniqueId = decodeURIComponent(m[1]);
+                    id = m[2];
+                  } else if (el.id) {
+                    const xm = el.id.match(/(\d{15,22})/);
+                    if (xm) id = xm[1];
+                  }
+                  if (!id || state.allMap[id]) continue;
+
+                  const container = el.closest('article, [data-e2e="recommend-list-item-container"]') || el;
+                  const authorLink = container.querySelector('a[href^="/@"]');
+                  if (authorLink && uniqueId === 'creator') {
+                    const am = (authorLink.getAttribute('href') || '').match(/^\/@([^/?]+)/);
+                    if (am) uniqueId = decodeURIComponent(am[1]);
+                  }
+                  const img = container.querySelector('img[src^="http"]');
+                  const video = el.tagName === 'VIDEO' ? el : container.querySelector('video');
+                  const descEl = container.querySelector('[data-e2e="video-desc"], [data-e2e="browse-video-desc"], h1, p');
                   const cover = (img && img.src) || (video && video.poster) || '';
                   const playAddr = (video && (video.currentSrc || video.src)) || '';
                   extracted.push({
@@ -351,85 +675,25 @@ object TikTokScriptBuilder {
                   });
                 }
                 if (extracted.length > 0) {
-                  addItems(extracted, isFollowingRoute(location.pathname) ? 'following' : 'fyp');
+                  addItems(extracted, src);
                 }
               }
 
-              // --- Network Hook: Capture Feed Batches & Gate Infinite Scroll ---
-              function isPaginatedFeedEndpoint(url) {
-                const u = String(url || '').toLowerCase();
-                return u.includes('/api/recommend/item_list') || u.includes('/api/following/item_list');
-              }
-
-              function isCapturableEndpoint(url) {
-                const u = String(url || '').toLowerCase();
-                return u.includes('/api/recommend/item_list') ||
-                  u.includes('/api/following/item_list') ||
-                  u.includes('/api/related/item_list') ||
-                  u.includes('/api/explore/item_list') ||
-                  u.includes('/api/search/') ||
-                  u.includes('/api/item/detail');
-              }
-
-              function shouldGateFeedRequest(url) {
-                if (!window.__feurtokCfg.blockInfiniteScroll) return false;
-                if (state.nativeBypass) return false;
-                if (!isPaginatedFeedEndpoint(url)) return false;
-                const minNeeded = state.page * window.__feurtokCfg.pageBatchSize;
-                if (state.pool.length < minNeeded) return false;
-                if (Date.now() <= state.allowFeedFetchUntil) return false;
-                return true;
-              }
-
-              const origFetch = window.fetch;
-              if (typeof origFetch === 'function') {
-                window.fetch = function(input, init) {
-                  const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                  if (shouldGateFeedRequest(url)) {
-                    return Promise.resolve(new Response(JSON.stringify({ statusCode: 0, itemList: [], hasMore: true }), {
-                      status: 200,
-                      headers: { 'Content-Type': 'application/json' }
-                    }));
-                  }
-                  return origFetch.apply(this, arguments).then(function(resp) {
-                    if (isCapturableEndpoint(url)) {
-                      try {
-                        resp.clone().json().then(function(j) { ingestJsonPayload(j, url); }).catch(function() {});
-                      } catch (_) {}
-                    }
-                    return resp;
-                  });
-                };
-              }
-
-              const origXhrOpen = XMLHttpRequest.prototype.open;
-              const origXhrSend = XMLHttpRequest.prototype.send;
-              XMLHttpRequest.prototype.open = function(method, url) {
-                this.__feurtokUrl = String(url || '');
-                return origXhrOpen.apply(this, arguments);
-              };
-              XMLHttpRequest.prototype.send = function() {
-                const url = this.__feurtokUrl || '';
-                if (shouldGateFeedRequest(url)) {
-                  try {
-                    Object.defineProperty(this, 'readyState', { value: 4 });
-                    Object.defineProperty(this, 'status', { value: 200 });
-                    Object.defineProperty(this, 'responseText', { value: '{"statusCode":0,"itemList":[],"hasMore":true}' });
-                    if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
-                    if (typeof this.onload === 'function') this.onload();
-                  } catch (_) {}
-                  return;
+              function detectFollowingLoginRequiredFromDom() {
+                if (!isFollowingRoute(location.pathname)) return false;
+                const feed = state.feeds.following;
+                if (feed.items.length > 0) return false;
+                const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
+                if (
+                  bodyText.includes('log in to follow') ||
+                  bodyText.includes('masuk untuk mengikuti') ||
+                  bodyText.includes('login to view') ||
+                  (bodyText.includes('following') && bodyText.includes('log in') && document.querySelectorAll('video').length === 0)
+                ) {
+                  return true;
                 }
-                if (isCapturableEndpoint(url)) {
-                  this.addEventListener('load', function() {
-                    try {
-                      const json = JSON.parse(this.responseText);
-                      ingestJsonPayload(json, url);
-                    } catch (_) {}
-                  });
-                }
-                return origXhrSend.apply(this, arguments);
-              };
+                return feed.authRequired;
+              }
 
               // --- Anti-Autoplay & Open-App Upsell Removal ---
               function pauseNativeBackgroundVideos() {
@@ -483,15 +747,15 @@ object TikTokScriptBuilder {
               // --- YouTube-Style FYP Grid & Watch View ---
               function isYtGridActive() {
                 if (!window.__feurtokCfg.blockInfiniteScroll) return false;
-                if (window.__feurtokCfg.blockFyp && isFeedRoute(location.pathname) && !isFollowingRoute(location.pathname)) return false;
+                if (window.__feurtokCfg.blockFyp && isFypRoute(location.pathname)) return false;
                 if (state.nativeBypass) return false;
                 if (isAuthOrVerifyPresent()) return false;
                 return isFeedRoute(location.pathname);
               }
 
-              function filteredPool() {
+              function filteredPool(feed) {
                 const f = state.durationFilter;
-                return state.pool.filter(function(item) {
+                return feed.items.filter(function(item) {
                   if (f === 'all') return true;
                   const d = Number(item.duration) || 0;
                   if (f === 'short') return d > 0 && d <= 30;
@@ -501,32 +765,38 @@ object TikTokScriptBuilder {
                 });
               }
 
-              function requestNextBatchFromTikTok() {
-                state.loadingNext = true;
-                state.allowFeedFetchUntil = Date.now() + 8000;
-                renderShell();
-
-                // Nudge underlying native feed container once to trigger TikTok's next signed batch request.
+              function nudgeNativeFeedLoader() {
                 try {
-                  const scrollTarget = document.querySelector('[data-e2e="recommend-list-item-container"]')?.parentElement
+                  const feedContainer = document.querySelector('[data-e2e="recommend-list-item-container"]')?.parentElement
+                    || document.querySelector('#main-content-homepage_hot')
                     || document.scrollingElement
                     || document.body;
-                  if (scrollTarget) {
-                    scrollTarget.scrollTop = scrollTarget.scrollHeight;
+                  if (feedContainer) {
+                    feedContainer.scrollTop = feedContainer.scrollHeight;
                   }
                   window.scrollTo(0, document.body.scrollHeight);
                   window.dispatchEvent(new Event('scroll'));
-                  // Also simulate one Down arrow key press for TikTok desktop web feed pagination
                   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
                 } catch (_) {}
+              }
+
+              function requestNextBatchFromTikTok() {
+                const feed = currentFeedState();
+                feed.loadingNext = true;
+                feed.allowFetchUntil = Date.now() + 10000;
+                renderShell();
+
+                nudgeNativeFeedLoader();
+                setTimeout(nudgeNativeFeedLoader, 900);
 
                 setTimeout(function() {
+                  harvestSsrData();
                   harvestDomFallback();
-                  if (state.loadingNext) {
-                    state.loadingNext = false;
+                  if (feed.loadingNext) {
+                    feed.loadingNext = false;
                     renderShell();
                   }
-                }, 3500);
+                }, 3800);
               }
 
               function openWatchView(item) {
@@ -557,8 +827,9 @@ object TikTokScriptBuilder {
                   closeWatchView();
                   return true;
                 }
-                if (state.page > 1 && isYtGridActive()) {
-                  state.page -= 1;
+                const feed = currentFeedState();
+                if (feed.page > 1 && isYtGridActive()) {
+                  feed.page -= 1;
                   renderShell();
                   return true;
                 }
@@ -569,7 +840,9 @@ object TikTokScriptBuilder {
                 const merged = [];
                 const seen = Object.create(null);
                 seen[currentId] = true;
-                const sources = [state.relatedPool, state.pool];
+                const activeFeed = currentFeedState();
+                const otherFeed = currentFeedKey() === 'fyp' ? state.feeds.following : state.feeds.fyp;
+                const sources = [state.relatedPool, activeFeed.items, otherFeed.items];
                 for (let s = 0; s < sources.length; s++) {
                   const arr = sources[s];
                   for (let i = 0; i < arr.length && merged.length < 8; i++) {
@@ -754,7 +1027,7 @@ object TikTokScriptBuilder {
                 for (let i = 0; i < upNextBtns.length; i++) {
                   upNextBtns[i].onclick = function() {
                     const vid = this.getAttribute('data-vid');
-                    const target = state.poolMap[vid] || state.relatedPool.find(x => x.id === vid);
+                    const target = state.allMap[vid] || state.relatedPool.find(x => x.id === vid);
                     if (target) {
                       openWatchView(target);
                       shell.scrollTop = 0;
@@ -777,13 +1050,16 @@ object TikTokScriptBuilder {
                 shell.style.display = 'block';
 
                 const cfg = window.__feurtokCfg;
-                const items = filteredPool();
+                const feedKey = currentFeedKey();
+                const feed = state.feeds[feedKey];
+                const items = filteredPool(feed);
                 const pageSize = cfg.pageBatchSize;
                 const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-                if (state.page > totalPages) state.page = totalPages;
-                const start = (state.page - 1) * pageSize;
+                if (feed.page > totalPages) feed.page = totalPages;
+                const start = (feed.page - 1) * pageSize;
                 const pageItems = items.slice(start, start + pageSize);
-                const heading = isFollowingRoute(location.pathname) ? 'Following' : 'For You';
+                const heading = feedKey === 'following' ? 'Following' : 'For You';
+                const needsLogin = feedKey === 'following' && detectFollowingLoginRequiredFromDom();
 
                 const chips = [
                   { id: 'all', label: 'All' },
@@ -794,17 +1070,26 @@ object TikTokScriptBuilder {
 
                 let cardsHtml = '';
                 if (pageItems.length === 0) {
-                  if (state.pool.length === 0) {
+                  if (needsLogin) {
+                    cardsHtml = '<div class="ft-empty-box">' +
+                      '<div class="ft-empty-title">Sign in to view Following</div>' +
+                      '<div class="ft-empty-sub">TikTok requires your account session to load videos from creators you follow.</div>' +
+                      '<div class="ft-empty-actions">' +
+                        '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-signin-btn">Sign in to TikTok</button>' +
+                        '<button type="button" class="ft-pill-btn" id="ft-retry-batch">Retry</button>' +
+                      '</div>' +
+                    '</div>';
+                  } else if (feed.items.length === 0) {
                     cardsHtml = '<div class="ft-skeleton-grid">' +
                       '<div class="ft-skel-card"></div><div class="ft-skel-card"></div>' +
                       '<div class="ft-skel-card"></div><div class="ft-skel-card"></div>' +
                     '</div>' +
                     '<div class="ft-empty-box">' +
-                      '<div class="ft-empty-title">Loading your FYP batch…</div>' +
-                      '<div class="ft-empty-sub">FeurTok collects TikTok videos into a calm, paginated YouTube-style grid. If TikTok asks you to sign in or verify, switch to the native view below.</div>' +
+                      '<div class="ft-empty-title">Loading ' + heading + ' batch…</div>' +
+                      '<div class="ft-empty-sub">FeurTok collects TikTok videos into a calm, paginated YouTube-style grid. If TikTok asks you to verify or sign in, use the button below.</div>' +
                       '<div class="ft-empty-actions">' +
-                        '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-retry-batch">Retry batch</button>' +
-                        '<button type="button" class="ft-pill-btn" id="ft-native-toggle">Open native TikTok / Sign in</button>' +
+                        '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-retry-batch">Muat ulang batch</button>' +
+                        '<button type="button" class="ft-pill-btn" id="ft-native-toggle">Tampilkan TikTok asli / Login</button>' +
                       '</div>' +
                     '</div>';
                   } else {
@@ -838,17 +1123,17 @@ object TikTokScriptBuilder {
                   '</div>';
                 }
 
-                const hasBufferedNext = (state.page * pageSize) < items.length;
-                const nextLabel = state.loadingNext
+                const hasBufferedNext = (feed.page * pageSize) < items.length;
+                const nextLabel = feed.loadingNext
                   ? 'Memuat batch…'
-                  : (hasBufferedNext ? ('Halaman ' + (state.page + 1) + ' →') : ('Muat Berikutnya (+' + pageSize + ')'));
+                  : (hasBufferedNext ? ('Halaman ' + (feed.page + 1) + ' →') : ('Muat Berikutnya (+' + pageSize + ')'));
 
                 shell.innerHTML =
                   '<div class="ft-shell-inner">' +
                     '<div class="ft-feed-header">' +
                       '<div>' +
                         '<div class="ft-feed-title">' + heading + '</div>' +
-                        '<div class="ft-feed-subtitle">Page ' + state.page + ' · ' + pageItems.length + ' of ' + items.length + ' videos · No infinite scroll</div>' +
+                        '<div class="ft-feed-subtitle">Page ' + feed.page + ' · ' + pageItems.length + ' of ' + items.length + ' videos · No infinite scroll</div>' +
                       '</div>' +
                       '<button type="button" class="ft-pill-btn" id="ft-refresh-btn">Refresh</button>' +
                     '</div>' +
@@ -860,21 +1145,20 @@ object TikTokScriptBuilder {
                     '</div>' +
                     cardsHtml +
                     '<div class="ft-pagination">' +
-                      '<button type="button" class="ft-pill-btn" id="ft-prev-btn"' + (state.page <= 1 ? ' disabled' : '') + '>← Sebelumnya</button>' +
-                      '<span class="ft-page-indicator">Hal ' + state.page + '</span>' +
-                      '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-next-btn"' + (state.loadingNext ? ' disabled' : '') + '>' + nextLabel + '</button>' +
+                      '<button type="button" class="ft-pill-btn" id="ft-prev-btn"' + (feed.page <= 1 ? ' disabled' : '') + '>← Sebelumnya</button>' +
+                      '<span class="ft-page-indicator">Hal ' + feed.page + '</span>' +
+                      '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-next-btn"' + (feed.loadingNext ? ' disabled' : '') + '>' + nextLabel + '</button>' +
                     '</div>' +
                     '<div class="ft-footer-note">' +
-                      '<button type="button" class="ft-text-link" id="ft-native-footer-btn">Need to sign in? Temporarily view native TikTok</button>' +
+                      '<button type="button" class="ft-text-link" id="ft-native-footer-btn">Perlu login atau verifikasi? Lihat TikTok asli sementara</button>' +
                     '</div>' +
                   '</div>';
 
-                // Wire interactions
                 const cardNodes = shell.querySelectorAll('.ft-card');
                 for (let i = 0; i < cardNodes.length; i++) {
                   cardNodes[i].onclick = function() {
                     const vid = this.getAttribute('data-vid');
-                    const item = state.poolMap[vid];
+                    const item = feed.itemMap[vid] || state.allMap[vid];
                     if (item) openWatchView(item);
                   };
                 }
@@ -883,7 +1167,7 @@ object TikTokScriptBuilder {
                 for (let i = 0; i < chipNodes.length; i++) {
                   chipNodes[i].onclick = function() {
                     state.durationFilter = this.getAttribute('data-filter') || 'all';
-                    state.page = 1;
+                    feed.page = 1;
                     renderShell();
                   };
                 }
@@ -891,8 +1175,8 @@ object TikTokScriptBuilder {
                 const prevBtn = shell.querySelector('#ft-prev-btn');
                 if (prevBtn) {
                   prevBtn.onclick = function() {
-                    if (state.page > 1) {
-                      state.page -= 1;
+                    if (feed.page > 1) {
+                      feed.page -= 1;
                       shell.scrollTop = 0;
                       renderShell();
                     }
@@ -902,12 +1186,12 @@ object TikTokScriptBuilder {
                 const nextBtn = shell.querySelector('#ft-next-btn');
                 if (nextBtn) {
                   nextBtn.onclick = function() {
-                    if ((state.page * pageSize) < items.length) {
-                      state.page += 1;
+                    if ((feed.page * pageSize) < items.length) {
+                      feed.page += 1;
                       shell.scrollTop = 0;
                       renderShell();
                     } else {
-                      state.page += 1;
+                      feed.page += 1;
                       requestNextBatchFromTikTok();
                     }
                   };
@@ -916,10 +1200,7 @@ object TikTokScriptBuilder {
                 const refreshBtn = shell.querySelector('#ft-refresh-btn');
                 if (refreshBtn) {
                   refreshBtn.onclick = function() {
-                    state.pool = [];
-                    state.poolMap = Object.create(null);
-                    state.page = 1;
-                    state.allowFeedFetchUntil = Date.now() + 10000;
+                    state.feeds[feedKey] = createFeedState();
                     location.reload();
                   };
                 }
@@ -927,8 +1208,11 @@ object TikTokScriptBuilder {
                 const retryBtn = shell.querySelector('#ft-retry-batch');
                 if (retryBtn) retryBtn.onclick = function() { harvestSsrData(); harvestDomFallback(); requestNextBatchFromTikTok(); };
 
+                const signinBtn = shell.querySelector('#ft-signin-btn');
+                if (signinBtn) signinBtn.onclick = function() { location.href = 'https://www.tiktok.com/login'; };
+
                 const resetFilter = shell.querySelector('#ft-reset-filter');
-                if (resetFilter) resetFilter.onclick = function() { state.durationFilter = 'all'; state.page = 1; renderShell(); };
+                if (resetFilter) resetFilter.onclick = function() { state.durationFilter = 'all'; feed.page = 1; renderShell(); };
 
                 const nativeBtns = shell.querySelectorAll('#ft-native-toggle, #ft-native-footer-btn');
                 for (let i = 0; i < nativeBtns.length; i++) {
@@ -940,7 +1224,6 @@ object TikTokScriptBuilder {
               }
 
               // Intercept clicks on video links anywhere (e.g. Profile grid or Search results)
-              // to open in Watch View when enabled.
               document.addEventListener('click', function(e) {
                 if (!window.__feurtokCfg.openLinksInWatchView) return;
                 if (e.target && e.target.closest && e.target.closest('#feurtok-yt-shell, #feurtok-watch-shell')) return;
@@ -950,7 +1233,7 @@ object TikTokScriptBuilder {
                 const m = href.match(/\/@([^/]+)\/video\/(\d{6,})/);
                 if (!m) return;
                 const id = m[2];
-                const existing = state.poolMap[id];
+                const existing = state.allMap[id];
                 if (existing && existing.playAddr) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -958,13 +1241,12 @@ object TikTokScriptBuilder {
                 }
               }, true);
 
-              // Block vertical touch-swipe infinite transitions on native TikTok video pages
-              // when Infinite Scroll protection is active.
               document.addEventListener('keydown', function(e) {
                 if (!window.__feurtokCfg.blockInfiniteScroll) return;
                 if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  if (!state.loadingNext && (isYtGridActive() || !!state.watchVideo)) {
+                  const feed = currentFeedState();
+                  if (!feed.loadingNext && (isYtGridActive() || !!state.watchVideo)) {
                     e.stopPropagation();
                   }
                 }
@@ -976,7 +1258,7 @@ object TikTokScriptBuilder {
                   notifyBridgeBlocked('live');
                 } else if (window.__feurtokCfg.blockShop && (p === '/shop' || p.startsWith('/shop/') || p === '/mall' || p === '/explore' || p.startsWith('/explore/'))) {
                   notifyBridgeBlocked('shop');
-                } else if (window.__feurtokCfg.blockFyp && isFeedRoute(p) && !isFollowingRoute(p)) {
+                } else if (window.__feurtokCfg.blockFyp && isFypRoute(p)) {
                   notifyBridgeBlocked('fyp_feed');
                 }
               }
@@ -985,17 +1267,22 @@ object TikTokScriptBuilder {
                 if (location.pathname !== state.lastPath) {
                   state.lastPath = location.pathname;
                   state.nativeBypass = false;
+                  const activeFeed = currentFeedState();
+                  activeFeed.allowFetchUntil = Date.now() + 18000;
+                  activeFeed.emptySince = Date.now();
+                  activeFeed.autoNudgeCount = 0;
                 }
+                updateRouteClasses();
                 notifyBridgeUrl();
                 checkBlockedRoutes();
                 hideOpenAppPrompts();
                 harvestSsrData();
                 harvestDomFallback();
-                // Auto-open direct /@user/video/<id> links in Watch View when enabled.
+
                 if (window.__feurtokCfg.openLinksInWatchView && !state.nativeBypass && !state.watchVideo) {
                   const vm = (location.pathname || '').match(/\/video\/(\d{6,})/);
-                  if (vm && state.poolMap[vm[1]]) {
-                    openWatchView(state.poolMap[vm[1]]);
+                  if (vm && state.allMap[vm[1]]) {
+                    openWatchView(state.allMap[vm[1]]);
                   }
                 }
                 renderShell();
@@ -1020,17 +1307,35 @@ object TikTokScriptBuilder {
               const observer = new MutationObserver(function() {
                 hideOpenAppPrompts();
                 pauseNativeBackgroundVideos();
+                if (isYtGridActive() && currentFeedState().items.length === 0) {
+                  harvestDomFallback();
+                }
               });
               observer.observe(document.documentElement, { childList: true, subtree: true });
 
+              // Periodic health check: ensures FYP & Following never stall on empty skeleton.
               setInterval(function() {
+                updateRouteClasses();
                 hideOpenAppPrompts();
+                harvestSsrData();
                 harvestDomFallback();
                 pauseNativeBackgroundVideos();
-                if (isYtGridActive() && !document.getElementById('feurtok-yt-shell')) {
-                  renderShell();
+
+                if (isYtGridActive()) {
+                  const feed = currentFeedState();
+                  if (feed.items.length === 0 && !detectFollowingLoginRequiredFromDom()) {
+                    const waitedMs = Date.now() - feed.emptySince;
+                    if (waitedMs > 2200 && feed.autoNudgeCount < 3) {
+                      feed.autoNudgeCount++;
+                      feed.allowFetchUntil = Date.now() + 12000;
+                      nudgeNativeFeedLoader();
+                    }
+                  }
+                  if (!document.getElementById('feurtok-yt-shell')) {
+                    renderShell();
+                  }
                 }
-              }, 1000);
+              }, 1100);
 
               window.__feurtokSweep();
             })();
@@ -1040,7 +1345,7 @@ object TikTokScriptBuilder {
     internal fun buildCss(effectiveBlocked: Set<Surface>, forcePureDark: Boolean): String {
         val sb = StringBuilder()
 
-        // Always hide TikTok's native mobile bottom navigation bar (replaced by FeurTok's bar)
+        // Always hide TikTok's native bottom nav bar, desktop left sidebar on mobile widths,
         // and Open-in-App / Download TikTok upsell banners.
         sb.appendLine(
             """
@@ -1055,8 +1360,29 @@ object TikTokScriptBuilder {
             [class*="DivBottomBanner"],
             [class*="AppDownloadBanner"],
             [class*="OpenAppButton"],
-            [class*="PromoBanner"] {
+            [class*="PromoBanner"],
+            [class*="DivGetApp"] {
               display: none !important;
+            }
+            @media (max-width: 780px) {
+              [data-e2e="nav-sidebar"],
+              [class*="DivSideNavContainer"],
+              [class*="SideNavContainer"],
+              [class*="DivLeftContainer"] {
+                display: none !important;
+              }
+              html.feurtok-search-page [class*="DivMainContainer"],
+              html.feurtok-profile-page [class*="DivMainContainer"],
+              html.feurtok-search-page [class*="DivBodyContainer"],
+              html.feurtok-profile-page [class*="DivBodyContainer"],
+              html.feurtok-search-page main,
+              html.feurtok-profile-page main {
+                margin-left: 0 !important;
+                padding-left: 12px !important;
+                padding-right: 12px !important;
+                width: 100% !important;
+                max-width: 100vw !important;
+              }
             }
             """.trimIndent()
         )
@@ -1064,10 +1390,141 @@ object TikTokScriptBuilder {
         if (forcePureDark) {
             sb.appendLine(
                 """
-                html, body, #app, #main-content-homepage_hot {
+                :root, html, body {
+                  --tux-colorBGPrimary: #0E0E0E !important;
+                  --tux-colorBGSecondary: #1B1B1B !important;
+                  --tux-colorBGTertiary: #262626 !important;
+                  --tux-colorBGInput: #1B1B1B !important;
+                  --tux-colorBGInput2: #262626 !important;
+                  --tux-colorBGView: #0E0E0E !important;
+                  --tux-colorBGCreation: #1B1B1B !important;
+                  --tux-colorBGPlaceholderOpaque: #262626 !important;
+                  --tux-colorTextPrimary: #F4F4F4 !important;
+                  --tux-colorTextSecondary: #ABABAB !important;
+                  --tux-colorTextTertiary: #8E8E8E !important;
+                  --tux-colorTextQuaternary: #757575 !important;
+                  --tux-colorLinePrimary: #3A3A3A !important;
+                  --tux-colorLineSecondary: #2A2A2A !important;
+                  --tux-colorPrimary: #FFFFFF !important;
+                  --tux-colorPrimary2: #E0E0E0 !important;
+                  --tux-colorSecondary: #FFFFFF !important;
+                  --tux-colorConstTextInverse: #101010 !important;
+                  --ui-page-background: #0E0E0E !important;
                   background-color: #0E0E0E !important;
                   color: #F4F4F4 !important;
                   color-scheme: dark !important;
+                }
+                html, body, #app, main, header, nav, section,
+                #main-content-homepage_hot,
+                #main-content-others_homepage,
+                #main-content-general_search,
+                #main-content-search_video,
+                #main-content-search_user,
+                [class*="DivLayoutContainer"],
+                [class*="DivHeaderContainer"],
+                [class*="DivMainContainer"],
+                [class*="DivBodyContainer"],
+                [class*="DivContentContainer"],
+                [class*="DivSearchWrapper"],
+                [class*="DivUserContainer"],
+                [class*="DivShareLayoutMain"],
+                [class*="DivShareLayoutHeader"] {
+                  background-color: #0E0E0E !important;
+                  color: #F4F4F4 !important;
+                }
+
+                /* Full Monochrome Styling for Search & Profile pages */
+                html.feurtok-search-page,
+                html.feurtok-search-page body,
+                html.feurtok-profile-page,
+                html.feurtok-profile-page body {
+                  background-color: #0E0E0E !important;
+                  color: #F4F4F4 !important;
+                }
+                html.feurtok-search-page header,
+                html.feurtok-profile-page header,
+                html.feurtok-search-page [class*="Header"],
+                html.feurtok-profile-page [class*="Header"],
+                html.feurtok-search-page [class*="TabsContainer"],
+                html.feurtok-profile-page [class*="FeedTabWrapper"],
+                html.feurtok-profile-page [class*="DivVideoFeedTab"] {
+                  background-color: #0E0E0E !important;
+                  border-color: #2A2A2A !important;
+                }
+                html.feurtok-search-page form,
+                html.feurtok-search-page input,
+                html.feurtok-search-page [data-e2e="search-box"],
+                html.feurtok-search-page [data-e2e="search-user-input"] {
+                  background-color: #1B1B1B !important;
+                  color: #F4F4F4 !important;
+                  border-color: #3A3A3A !important;
+                  caret-color: #FFFFFF !important;
+                }
+                html.feurtok-search-page input::placeholder {
+                  color: #ABABAB !important;
+                }
+                html.feurtok-search-page [data-e2e="search-card-desc"],
+                html.feurtok-search-page [data-e2e="search-common-link"],
+                html.feurtok-search-page [class*="DivItemContainer"],
+                html.feurtok-search-page [class*="DivUserCard"],
+                html.feurtok-profile-page [data-e2e="user-post-item"],
+                html.feurtok-profile-page [class*="DivItemContainerV2"] {
+                  background-color: #1B1B1B !important;
+                  border-color: #2A2A2A !important;
+                  color: #F4F4F4 !important;
+                  border-radius: 14px !important;
+                }
+                html.feurtok-search-page a,
+                html.feurtok-search-page span,
+                html.feurtok-search-page p,
+                html.feurtok-search-page h1,
+                html.feurtok-search-page h2,
+                html.feurtok-search-page h3,
+                html.feurtok-profile-page a,
+                html.feurtok-profile-page span,
+                html.feurtok-profile-page p,
+                html.feurtok-profile-page h1,
+                html.feurtok-profile-page h2,
+                html.feurtok-profile-page h3,
+                html.feurtok-profile-page strong {
+                  color: #F4F4F4 !important;
+                }
+                html.feurtok-profile-page [data-e2e="user-subtitle"],
+                html.feurtok-profile-page [data-e2e="user-bio"],
+                html.feurtok-search-page [data-e2e="search-card-user-unique-id"],
+                html.feurtok-search-page [data-e2e="video-views"] {
+                  color: #ABABAB !important;
+                }
+                /* Strip TikTok pink/red buttons & badges into monochrome white/dark pills */
+                html.feurtok-search-page button,
+                html.feurtok-profile-page button,
+                [data-e2e="follow-button"],
+                [data-e2e="search-button"],
+                [data-e2e="top-login-button"] {
+                  background-color: #262626 !important;
+                  color: #F4F4F4 !important;
+                  border: 1px solid #3A3A3A !important;
+                  border-radius: 999px !important;
+                }
+                [data-e2e="follow-button"],
+                [data-e2e="top-login-button"] {
+                  background-color: #FFFFFF !important;
+                  color: #101010 !important;
+                  border-color: #FFFFFF !important;
+                }
+                html.feurtok-search-page [data-e2e="follow-button"] *,
+                html.feurtok-profile-page [data-e2e="follow-button"] *,
+                [data-e2e="top-login-button"] * {
+                  color: #101010 !important;
+                }
+                /* Keep SVG UI glyphs crisp monochrome without washing out video thumbnails */
+                html.feurtok-search-page svg,
+                html.feurtok-profile-page svg {
+                  filter: grayscale(100%) !important;
+                }
+                html.feurtok-search-page [class*="BottomLine"],
+                html.feurtok-profile-page [class*="BottomLine"] {
+                  background-color: #FFFFFF !important;
                 }
                 """.trimIndent()
             )

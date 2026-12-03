@@ -11,8 +11,8 @@ android {
         applicationId = "com.feurtok.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         // Configure your GitHub repository slug (owner/repo) for in-app update checks.
         buildConfigField("String", "GITHUB_REPO", "\"${project.findProperty("feurtok.repo") ?: ""}\"")

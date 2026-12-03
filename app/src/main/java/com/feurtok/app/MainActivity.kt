@@ -29,6 +29,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.feurtok.app.core.FeurConfig
 import com.feurtok.app.core.NavTab
 import com.feurtok.app.core.NavigationDecision
@@ -68,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var activeTab: NavTab = NavTab.FYP
     private var hasUpdateAvailable: Boolean = false
     private var isWatchModeOpen: Boolean = false
+    private var documentStartHookHandler: ScriptHandler? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,6 +125,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        documentStartHookHandler?.remove()
+        documentStartHookHandler = null
         floatingTimerPill.stop()
         webView.destroy()
         super.onDestroy()
@@ -407,19 +413,26 @@ class MainActivity : AppCompatActivity() {
         settings.displayZoomControls = false
         settings.setSupportMultipleWindows(false)
 
-        // Use a clean browser User-Agent (without WebView "; wv") so TikTok serves
-        // its full web feed and sign-in flows rather than an aggressive "Get App" wall.
-        val defaultUa = settings.userAgentString ?: ""
-        val cleanUa = defaultUa
-            .replace("; wv", "")
-            .replace("Version/4.0 ", "")
-        if (cleanUa.isNotBlank()) {
-            settings.userAgentString = cleanUa
-        }
+        // Use a clean desktop-grade Chrome User-Agent (without WebView "; wv") so TikTok
+        // reliably serves full JSON batches for FYP, Following, Search, and Profile instead
+        // of stripped mobile "Open in App" walls.
+        settings.userAgentString =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
+
+        // Install fetch/XHR capture hook at document-start BEFORE any TikTok JS executes
+        // so FYP & Following video lists are never missed due to load-order races.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            documentStartHookHandler?.remove()
+            documentStartHookHandler = WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                TikTokScriptBuilder.buildDocumentStartHookScript(),
+                setOf("https://www.tiktok.com", "https://m.tiktok.com", "https://tiktok.com"),
+            )
+        }
 
         webView.addJavascriptInterface(
             FeurTokJsBridge(
