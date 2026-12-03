@@ -534,7 +534,7 @@ class MainActivity : AppCompatActivity() {
         card.addView(MonochromeTokens.makeTitleLarge(this, "Profile"))
         profileOverlaySubtitle = MonochromeTokens.makeBody(
             this,
-            "Login ke akun TikTok Anda untuk membuka halaman profil pribadi, atau buka profil kreator mana pun lewat @username.",
+            "Login ke akun TikTok Anda menggunakan Email, Username, atau No. HP (bisa pakai kode verifikasi ke Gmail).\n\nCatatan: Tombol 'Lanjutkan dengan Google' diblokir oleh kebijakan keamanan Google di dalam WebView.",
         ).apply {
             setPadding(0, MonochromeTokens.dp(this@MainActivity, 10f), 0, MonochromeTokens.dp(this@MainActivity, 20f))
         }
@@ -544,11 +544,11 @@ class MainActivity : AppCompatActivity() {
         val gap = MonochromeTokens.dp(this, 8f)
         val loginBtn = MonochromeTokens.makePillButton(
             this,
-            "Login TikTok",
+            "Login Email / HP",
             MonochromeTokens.ButtonStyle.FILLED,
         ) {
             hideAllOverlays()
-            navigateToUrl("https://www.tiktok.com/login")
+            navigateToUrl("https://www.tiktok.com/login/phone-or-email/email")
         }
         val openHandleBtn = MonochromeTokens.makePillButton(
             this,

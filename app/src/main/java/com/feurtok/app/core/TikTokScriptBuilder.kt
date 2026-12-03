@@ -399,12 +399,18 @@ object TikTokScriptBuilder {
                 return p === '/profile' || p.startsWith('/profile/') || (p.startsWith('/@') && !p.includes('/video/'));
               }
 
+              function isLoginRoute(pathname) {
+                const p = (pathname || '/').toLowerCase();
+                return p.startsWith('/login') || p.startsWith('/signup') || p.startsWith('/passport');
+              }
+
               function updateRouteClasses() {
                 const root = document.documentElement;
                 if (!root) return;
                 root.classList.toggle('feurtok-dark', !!window.__feurtokCfg.forcePureDark);
                 root.classList.toggle('feurtok-search-page', isSearchRoute(location.pathname));
                 root.classList.toggle('feurtok-profile-page', isProfileRoute(location.pathname));
+                root.classList.toggle('feurtok-login-page', isLoginRoute(location.pathname));
                 root.classList.toggle('feurtok-shell-open', isYtGridActive() || !!state.watchVideo);
               }
 
@@ -1144,11 +1150,11 @@ object TikTokScriptBuilder {
                 if (pageItems.length === 0) {
                   if (needsLogin) {
                     cardsHtml = '<div class="ft-empty-box">' +
-                      '<div class="ft-empty-title">Sign in to view Following</div>' +
-                      '<div class="ft-empty-sub">TikTok requires your account session to load videos from creators you follow.</div>' +
+                      '<div class="ft-empty-title">Login untuk melihat Following</div>' +
+                      '<div class="ft-empty-sub">Gunakan login Email / Username / No. HP (bisa pakai kode verifikasi ke Gmail). Tombol Google OAuth diblokir oleh Google di dalam WebView.</div>' +
                       '<div class="ft-empty-actions">' +
-                        '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-signin-btn">Sign in to TikTok</button>' +
-                        '<button type="button" class="ft-pill-btn" id="ft-retry-batch">Retry</button>' +
+                        '<button type="button" class="ft-pill-btn ft-pill-primary" id="ft-signin-btn">Login Email / HP</button>' +
+                        '<button type="button" class="ft-pill-btn" id="ft-retry-batch">Coba lagi</button>' +
                       '</div>' +
                     '</div>';
                   } else if (feed.items.length === 0) {
@@ -1281,7 +1287,7 @@ object TikTokScriptBuilder {
                 if (retryBtn) retryBtn.onclick = function() { harvestSsrData(); harvestDomFallback(); requestNextBatchFromTikTok(); };
 
                 const signinBtn = shell.querySelector('#ft-signin-btn');
-                if (signinBtn) signinBtn.onclick = function() { location.href = 'https://www.tiktok.com/login'; };
+                if (signinBtn) signinBtn.onclick = function() { location.href = 'https://www.tiktok.com/login/phone-or-email/email'; };
 
                 const resetFilter = shell.querySelector('#ft-reset-filter');
                 if (resetFilter) resetFilter.onclick = function() { state.durationFilter = 'all'; feed.page = 1; renderShell(); };
@@ -1636,6 +1642,29 @@ object TikTokScriptBuilder {
                 [data-e2e="top-login-button"] * {
                   color: #101010 !important;
                 }
+                /* Clean monochrome styling for TikTok Login page */
+                html.feurtok-login-page,
+                html.feurtok-login-page body {
+                  background-color: #0E0E0E !important;
+                  color: #F4F4F4 !important;
+                }
+                html.feurtok-login-page input {
+                  background-color: #1B1B1B !important;
+                  color: #F4F4F4 !important;
+                  border: 1px solid #3A3A3A !important;
+                  caret-color: #FFFFFF !important;
+                }
+                html.feurtok-login-page input::placeholder {
+                  color: #ABABAB !important;
+                }
+                html.feurtok-login-page form,
+                html.feurtok-login-page [class*="DivLoginContainer"],
+                html.feurtok-login-page [class*="LoginContainer"] {
+                  max-width: 100% !important;
+                  width: 100% !important;
+                  box-sizing: border-box !important;
+                }
+
                 /* Keep SVG UI glyphs crisp monochrome without washing out video thumbnails */
                 html.feurtok-search-page svg,
                 html.feurtok-profile-page svg {

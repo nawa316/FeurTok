@@ -83,6 +83,7 @@ class RequestFilterAndScriptTest {
         assertTrue(css.contains("#0E0E0E"))
         assertTrue(css.contains("html.feurtok-search-page"))
         assertTrue(css.contains("html.feurtok-profile-page"))
+        assertTrue(css.contains("html.feurtok-login-page"))
         assertTrue(css.contains("--tux-colorBGPrimary: #0E0E0E"))
         assertTrue(css.contains("a[href^=\"/live\"]"))
         assertFalse(css.contains("[data-e2e=\"comment-list\"]"))
