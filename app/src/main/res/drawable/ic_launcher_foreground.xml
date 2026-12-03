@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- FeurTok monochrome diamond frame -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,22 L86,54 L54,86 L22,54 Z"
+        android:strokeWidth="5.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- 2x2 YouTube-style grid motif inside the diamond -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,43h9v9h-9z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,43h9v9h-9z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,56h9v9h-9z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,56h9v9h-9z" />
+</vector>

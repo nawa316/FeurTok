@@ -1,0 +1,13 @@
+<resources>
+    <style name="Theme.FeurTok" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#0E0E0E</item>
+        <item name="android:colorBackground">#0E0E0E</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">#F4F4F4</item>
+        <item name="android:textColorSecondary">#ABABAB</item>
+        <item name="colorAccent">#FFFFFF</item>
+        <item name="colorControlActivated">#FFFFFF</item>
+    </style>
+</resources>
