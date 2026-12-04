@@ -108,6 +108,8 @@ class RequestFilterAndScriptTest {
         assertTrue(script.contains("__feurtokShouldGateUrl"))
         assertTrue(script.contains("extractVideoObjects"))
         assertTrue(script.contains("extractFromReactFiber"))
+        assertTrue(script.contains("enforceProfileMobileWidth"))
+        assertTrue(script.contains("PAGE_SIZE_PRESETS = [4, 8, 12, 16, 20]"))
         assertTrue(script.contains("hideOpenAppPrompts"))
         assertTrue(script.contains("pageBatchSize: 12"))
     }

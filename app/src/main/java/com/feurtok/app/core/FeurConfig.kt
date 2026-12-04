@@ -370,10 +370,10 @@ class FeurConfig(private val store: KeyValueStore) {
 
     companion object {
         const val PREFS_NAME = "feurtok_prefs"
-        const val DEFAULT_PAGE_BATCH_SIZE = 12
-        const val MIN_PAGE_BATCH_SIZE = 6
+        const val DEFAULT_PAGE_BATCH_SIZE = 8
+        const val MIN_PAGE_BATCH_SIZE = 4
         const val MAX_PAGE_BATCH_SIZE = 24
-        val BATCH_SIZE_PRESETS = listOf(8, 12, 16, 20)
+        val BATCH_SIZE_PRESETS = listOf(4, 8, 12, 16, 20)
 
         private const val KEY_FEED_LAYOUT = "feed_layout"
         private const val KEY_PAGE_BATCH_SIZE = "page_batch_size"

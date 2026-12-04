@@ -64,7 +64,8 @@ class FeurConfigTest {
 
         assertEquals(NavTab.FYP, snap.effectiveLandingTab())
         assertEquals(FeedLayout.GRID_2COL, snap.feedLayout)
-        assertEquals(12, snap.pageBatchSize)
+        assertEquals(8, snap.pageBatchSize)
+        assertEquals(listOf(4, 8, 12, 16, 20), FeurConfig.BATCH_SIZE_PRESETS)
         assertEquals(VideoLinkBehavior.WATCH_VIEW, snap.videoLinkBehavior)
         assertTrue(snap.blockTelemetry)
         assertTrue(snap.forcePureDark)
@@ -86,6 +87,9 @@ class FeurConfigTest {
 
         config.setPageBatchSize(99)
         assertEquals(FeurConfig.MAX_PAGE_BATCH_SIZE, config.snapshot().pageBatchSize)
+
+        config.setPageBatchSize(4)
+        assertEquals(4, config.snapshot().pageBatchSize)
 
         config.setPageBatchSize(16)
         assertEquals(16, config.snapshot().pageBatchSize)

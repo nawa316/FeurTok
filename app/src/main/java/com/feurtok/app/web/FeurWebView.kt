@@ -84,6 +84,7 @@ class FeurTokJsBridge(
     private val onSurfaceBlockedCallback: (String) -> Unit,
     private val onWatchModeChangedCallback: (Boolean) -> Unit,
     private val onUserProfileDetectedCallback: (String) -> Unit,
+    private val onPageBatchSizeChangedCallback: (Int) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -109,5 +110,10 @@ class FeurTokJsBridge(
         val cleaned = uniqueId?.trim()?.removePrefix("@").orEmpty()
         if (cleaned.isEmpty()) return
         mainHandler.post { onUserProfileDetectedCallback(cleaned) }
+    }
+
+    @JavascriptInterface
+    fun onPageBatchSizeChanged(size: Int) {
+        mainHandler.post { onPageBatchSizeChangedCallback(size) }
     }
 }

@@ -706,6 +706,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 },
+                onPageBatchSizeChangedCallback = { size ->
+                    config.setPageBatchSize(size)
+                },
             ),
             "FeurTokBridge",
         )
