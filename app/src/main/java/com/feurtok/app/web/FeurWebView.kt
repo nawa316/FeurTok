@@ -11,7 +11,9 @@ import android.webkit.WebView
 /**
  * Custom WebView that:
  *  - Optionally keeps media playback alive when the window goes to the background.
- *  - Locks horizontal scroll to x = 0 so wide desktop TikTok elements cannot pan the page left/right.
+ *  - Locks horizontal scroll strictly to x = 0 so wide desktop TikTok elements cannot pan
+ *    the page left/right, while ALWAYS passing vertical scroll (y / deltaY / scrollRangeY)
+ *    through unmodified so FYP grid and Watch View scrolling never freezes.
  */
 class FeurWebView @JvmOverloads constructor(
     context: Context,
@@ -23,6 +25,10 @@ class FeurWebView @JvmOverloads constructor(
 
     @Volatile
     var lockHorizontalScroll: Boolean = true
+
+    init {
+        isVerticalScrollBarEnabled = true
+    }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (backgroundPlaybackEnabled && visibility != View.VISIBLE) {
@@ -37,6 +43,14 @@ class FeurWebView @JvmOverloads constructor(
             super.scrollTo(0, y)
         } else {
             super.scrollTo(x, y)
+        }
+    }
+
+    override fun scrollBy(x: Int, y: Int) {
+        if (lockHorizontalScroll && x != 0) {
+            super.scrollBy(0, y)
+        } else {
+            super.scrollBy(x, y)
         }
     }
 

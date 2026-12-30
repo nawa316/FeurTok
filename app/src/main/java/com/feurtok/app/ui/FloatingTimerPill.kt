@@ -52,20 +52,23 @@ class FloatingTimerPill(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
+            minHeight = MonochromeTokens.dp(context, 40f)
+            contentDescription = "Unlock timer"
             setPadding(
-                MonochromeTokens.dp(context, 14f),
-                MonochromeTokens.dp(context, 8f),
-                MonochromeTokens.dp(context, 14f),
-                MonochromeTokens.dp(context, 8f),
+                MonochromeTokens.dp(context, 16f),
+                MonochromeTokens.dp(context, 9f),
+                MonochromeTokens.dp(context, 16f),
+                MonochromeTokens.dp(context, 9f),
             )
-            background = MonochromeTokens.cardBackground(
+            background = MonochromeTokens.glassCardBackground(
                 context = context,
-                fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
+                fillColor = MonochromeTokens.GLASS_FLOAT,
                 radiusDp = MonochromeTokens.CORNER_FULL_DP,
-                strokeColor = MonochromeTokens.PRIMARY,
+                strokeColor = MonochromeTokens.GLASS_BORDER_STRONG,
                 strokeWidthDp = 1f,
+                specularTopColor = MonochromeTokens.GLASS_SPECULAR_TOP,
             )
-            elevation = MonochromeTokens.dpF(context, 6f)
+            MonochromeTokens.applySoftShadow(this, 10f)
             visibility = View.GONE
         }
 

@@ -11,3 +11,4 @@
 *.keystore
 *.jks
 dist/
+.sandbox-logs/

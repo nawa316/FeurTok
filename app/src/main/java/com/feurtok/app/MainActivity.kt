@@ -162,7 +162,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildUi() {
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            background = MonochromeTokens.ambientCanvasBackground(this@MainActivity)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -177,11 +177,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top bar (monochrome minimal chrome)
+        // Top bar (Apple Liquid Glass dark chrome)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            background = MonochromeTokens.glassChromeBarBackground(this@MainActivity, isBottomBar = false)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 16f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
@@ -208,18 +208,23 @@ class MainActivity : AppCompatActivity() {
             setTextColor(MonochromeTokens.ON_SURFACE_VARIANT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            minHeight = MonochromeTokens.dp(this@MainActivity, 38f)
             setPadding(
-                MonochromeTokens.dp(this@MainActivity, 12f),
+                MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
-                MonochromeTokens.dp(this@MainActivity, 12f),
+                MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
             )
-            background = MonochromeTokens.roundedSurface(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_FULL_DP,
-                MonochromeTokens.CORNER_FULL_DP,
+            background = MonochromeTokens.glassSurface(
+                context = this@MainActivity,
+                fillColor = MonochromeTokens.SURFACE_CONTAINER,
+                topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                bottomRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                strokeColor = MonochromeTokens.OUTLINE_VARIANT,
+                strokeWidthDp = 1f,
             )
+            MonochromeTokens.applySoftShadow(this, 3f)
             setOnClickListener { openSearchTab(focusInput = true) }
         }
 
@@ -228,18 +233,23 @@ class MainActivity : AppCompatActivity() {
             setTextColor(MonochromeTokens.ON_SURFACE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            minHeight = MonochromeTokens.dp(this@MainActivity, 38f)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
                 MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
             )
-            background = MonochromeTokens.roundedSurface(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER_HIGH,
-                MonochromeTokens.CORNER_FULL_DP,
-                MonochromeTokens.CORNER_FULL_DP,
+            background = MonochromeTokens.glassSurface(
+                context = this@MainActivity,
+                fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
+                topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                bottomRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                strokeColor = MonochromeTokens.OUTLINE,
+                strokeWidthDp = 1f,
             )
+            MonochromeTokens.applySoftShadow(this, 3f)
             setOnClickListener { openSettings() }
         }
 
@@ -288,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         bottomNavBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            background = MonochromeTokens.glassChromeBarBackground(this@MainActivity, isBottomBar = true)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 12f),
                 MonochromeTokens.dp(this@MainActivity, 8f),
@@ -296,6 +306,7 @@ class MainActivity : AppCompatActivity() {
                 MonochromeTokens.dp(this@MainActivity, 8f),
             )
         }
+        MonochromeTokens.applySoftShadow(bottomNavBar, 8f)
 
         val topDivider = View(this).apply {
             setBackgroundColor(MonochromeTokens.OUTLINE_VARIANT)
@@ -357,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            setBackgroundColor(MonochromeTokens.GLASS_CHROME)
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -371,12 +382,28 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        val unfocusedInputBg = MonochromeTokens.glassCardBackground(
+            context = this@MainActivity,
+            fillColor = MonochromeTokens.SURFACE_CONTAINER,
+            radiusDp = MonochromeTokens.CORNER_FULL_DP,
+            strokeColor = MonochromeTokens.OUTLINE_VARIANT,
+            strokeWidthDp = 1f,
+        )
+        val focusedInputBg = MonochromeTokens.glassCardBackground(
+            context = this@MainActivity,
+            fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
+            radiusDp = MonochromeTokens.CORNER_FULL_DP,
+            strokeColor = MonochromeTokens.OUTLINE,
+            strokeWidthDp = 1f,
+        )
+
         searchInput = EditText(this).apply {
             hint = "Cari video atau @username…"
             setHintTextColor(MonochromeTokens.ON_SURFACE_VARIANT)
             setTextColor(MonochromeTokens.ON_SURFACE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             isSingleLine = true
+            minHeight = MonochromeTokens.dp(this@MainActivity, 42f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setPadding(
@@ -385,13 +412,10 @@ class MainActivity : AppCompatActivity() {
                 MonochromeTokens.dp(this@MainActivity, 14f),
                 MonochromeTokens.dp(this@MainActivity, 10f),
             )
-            background = MonochromeTokens.cardBackground(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_FULL_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
-            )
+            background = unfocusedInputBg
+            setOnFocusChangeListener { v, hasFocus ->
+                v.background = if (hasFocus) focusedInputBg else unfocusedInputBg
+            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
                     submitSearchQuery()
@@ -408,10 +432,11 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
+            minHeight = MonochromeTokens.dp(this@MainActivity, 42f)
             setPadding(
-                MonochromeTokens.dp(this@MainActivity, 16f),
+                MonochromeTokens.dp(this@MainActivity, 18f),
                 MonochromeTokens.dp(this@MainActivity, 10f),
-                MonochromeTokens.dp(this@MainActivity, 16f),
+                MonochromeTokens.dp(this@MainActivity, 18f),
                 MonochromeTokens.dp(this@MainActivity, 10f),
             )
             background = MonochromeTokens.roundedSurface(
@@ -420,6 +445,7 @@ class MainActivity : AppCompatActivity() {
                 MonochromeTokens.CORNER_FULL_DP,
                 MonochromeTokens.CORNER_FULL_DP,
             )
+            MonochromeTokens.applySoftShadow(this, 3f)
             setOnClickListener { submitSearchQuery() }
         }
 
@@ -437,7 +463,7 @@ class MainActivity : AppCompatActivity() {
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            setBackgroundColor(MonochromeTokens.GLASS_SCRIM)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 28f),
                 MonochromeTokens.dp(this@MainActivity, 28f),
@@ -454,12 +480,12 @@ class MainActivity : AppCompatActivity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.cardBackground(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_XL_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
+            background = MonochromeTokens.glassCardBackground(
+                context = this@MainActivity,
+                fillColor = MonochromeTokens.GLASS_FILL_ELEVATED,
+                radiusDp = MonochromeTokens.CORNER_XL_DP,
+                strokeColor = MonochromeTokens.GLASS_BORDER_STRONG,
+                strokeWidthDp = 1f,
             )
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 24f),
@@ -472,12 +498,13 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        MonochromeTokens.applySoftShadow(card, 12f)
 
         card.addView(MonochromeTokens.makeTitleLarge(this, "Search TikTok"))
         card.addView(
             MonochromeTokens.makeBody(
                 this,
-                "Ketik kata kunci di kotak pencarian di atas untuk mencari video, atau ketik @username untuk langsung membuka profil kreator dalam tampilan monokrom.",
+                "Ketik kata kunci di kotak pencarian di atas untuk mencari video, atau ketik @username untuk langsung membuka profil kreator dalam tampilan Liquid Glass.",
             ).apply {
                 setPadding(0, MonochromeTokens.dp(this@MainActivity, 10f), 0, MonochromeTokens.dp(this@MainActivity, 18f))
             }
@@ -495,7 +522,7 @@ class MainActivity : AppCompatActivity() {
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            setBackgroundColor(MonochromeTokens.GLASS_SCRIM)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 28f),
                 MonochromeTokens.dp(this@MainActivity, 28f),
@@ -512,12 +539,12 @@ class MainActivity : AppCompatActivity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.cardBackground(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_XL_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
+            background = MonochromeTokens.glassCardBackground(
+                context = this@MainActivity,
+                fillColor = MonochromeTokens.GLASS_FILL_ELEVATED,
+                radiusDp = MonochromeTokens.CORNER_XL_DP,
+                strokeColor = MonochromeTokens.GLASS_BORDER_STRONG,
+                strokeWidthDp = 1f,
             )
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 24f),
@@ -530,6 +557,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        MonochromeTokens.applySoftShadow(card, 12f)
 
         card.addView(MonochromeTokens.makeTitleLarge(this, "Profile"))
         profileOverlaySubtitle = MonochromeTokens.makeBody(
@@ -572,7 +600,7 @@ class MainActivity : AppCompatActivity() {
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            setBackgroundColor(MonochromeTokens.GLASS_SCRIM)
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 28f),
                 MonochromeTokens.dp(this@MainActivity, 28f),
@@ -589,12 +617,12 @@ class MainActivity : AppCompatActivity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.cardBackground(
-                this@MainActivity,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_XL_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
+            background = MonochromeTokens.glassCardBackground(
+                context = this@MainActivity,
+                fillColor = MonochromeTokens.GLASS_FILL_ELEVATED,
+                radiusDp = MonochromeTokens.CORNER_XL_DP,
+                strokeColor = MonochromeTokens.GLASS_BORDER_STRONG,
+                strokeWidthDp = 1f,
             )
             setPadding(
                 MonochromeTokens.dp(this@MainActivity, 24f),
@@ -607,6 +635,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        MonochromeTokens.applySoftShadow(card, 12f)
 
         blockedTitle = MonochromeTokens.makeTitleLarge(this, "Surface blocked")
         blockedMessage = MonochromeTokens.makeBody(this, "Blocked by FeurTok.").apply {
@@ -663,6 +692,7 @@ class MainActivity : AppCompatActivity() {
         settings.displayZoomControls = false
         settings.setSupportMultipleWindows(false)
         webView.isHorizontalScrollBarEnabled = false
+        webView.isVerticalScrollBarEnabled = true
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         webView.lockHorizontalScroll = true
 
@@ -1058,7 +1088,7 @@ class MainActivity : AppCompatActivity() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.create(if (isSelected) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
                 gravity = Gravity.CENTER
-                minHeight = MonochromeTokens.dp(this@MainActivity, 42f)
+                minHeight = MonochromeTokens.dp(this@MainActivity, 44f)
                 setPadding(
                     MonochromeTokens.dp(this@MainActivity, 10f),
                     MonochromeTokens.dp(this@MainActivity, 8f),
@@ -1071,6 +1101,9 @@ class MainActivity : AppCompatActivity() {
                     topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
                     bottomRadiusDp = MonochromeTokens.CORNER_FULL_DP,
                 )
+                if (isSelected) {
+                    MonochromeTokens.applySoftShadow(this, 4f)
+                }
                 setOnClickListener { navigateToTab(tab) }
                 if (index == 0) {
                     setOnLongClickListener {
