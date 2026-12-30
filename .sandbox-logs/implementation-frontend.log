@@ -1,0 +1,6 @@
+$ python3 -m unittest discover -s tests -v
+role=frontend allowed=False exit=126 duration_ms=0
+--- stdout ---
+(empty)
+--- stderr ---
+SANDBOX_DENIED: Binary 'python3' is not allowed for role 'frontend'.

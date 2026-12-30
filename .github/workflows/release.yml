@@ -4,18 +4,71 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+      - master
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional SemVer release tag (e.g. v0.2.0 or v0.2.0-rc.1). Leave blank to auto-resolve.'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-feurtok
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      create_tag: ${{ steps.resolve.outputs.create_tag }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      pr_title: ${{ steps.resolve.outputs.pr_title }}
+      pr_author: ${{ steps.resolve.outputs.pr_author }}
+      pr_url: ${{ steps.resolve.outputs.pr_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run static contract tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Resolve release context and SemVer tag
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: python3 .github/scripts/resolve_release.py
+
   release:
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -26,6 +79,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Run static contract tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run Android unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Decode release keystore (optional)
         env:
           FEURTOK_KEYSTORE_BASE64: ${{ secrets.FEURTOK_KEYSTORE_BASE64 }}
@@ -33,10 +92,10 @@ jobs:
           if [ -n "$FEURTOK_KEYSTORE_BASE64" ]; then
             echo "$FEURTOK_KEYSTORE_BASE64" | base64 --decode > release.keystore
             echo "FEURTOK_KEYSTORE=$PWD/release.keystore" >> "$GITHUB_ENV"
+            echo "SIGNING_STATUS=Signed with release keystore" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_STATUS=Debug-signed fallback (no release keystore configured)" >> "$GITHUB_ENV"
           fi
-
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build release APK
         env:
@@ -46,17 +105,53 @@ jobs:
         run: ./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace
 
       - name: Prepare release artifacts
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           APK_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          VERSION="${GITHUB_REF_NAME:-dev}"
-          cp "$APK_SRC" "FeurTok-${VERSION}.apk"
-          sha256sum "FeurTok-${VERSION}.apk" > "FeurTok-${VERSION}.apk.sha256"
+          cp "$APK_SRC" "FeurTok-${TAG}.apk"
+          sha256sum "FeurTok-${TAG}.apk" > "FeurTok-${TAG}.apk.sha256"
+
+      - name: Generate structured changelog
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PR_TITLE: ${{ needs.prepare.outputs.pr_title }}
+          PR_AUTHOR: ${{ needs.prepare.outputs.pr_author }}
+          PR_URL: ${{ needs.prepare.outputs.pr_url }}
+        run: |
+          python3 .github/scripts/generate_changelog.py \
+            --tag "$TAG" \
+            --previous-tag "$PREVIOUS_TAG" \
+            --repo "${{ github.repository }}" \
+            --apk-file "FeurTok-${TAG}.apk" \
+            --sha256-file "FeurTok-${TAG}.apk.sha256" \
+            --signing-status "$SIGNING_STATUS" \
+            --pr-number "$PR_NUMBER" \
+            --pr-title "$PR_TITLE" \
+            --pr-author "$PR_AUTHOR" \
+            --pr-url "$PR_URL" \
+            --output release-notes.md
+
+      - name: Create and push release tag
+        if: needs.prepare.outputs.create_tag == 'true'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: FeurTok ${{ needs.prepare.outputs.tag }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           files: |
-            FeurTok-*.apk
-            FeurTok-*.apk.sha256
+            FeurTok-${{ needs.prepare.outputs.tag }}.apk
+            FeurTok-${{ needs.prepare.outputs.tag }}.apk.sha256

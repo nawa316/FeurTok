@@ -29,9 +29,16 @@ FeurTok is an open-source standalone Android client built in the same minimalist
 
 ```text
 FeurTok/
-├── .github/workflows/
-│   ├── build.yml                         # Runs unit tests & builds debug APK artifact
-│   └── release.yml                       # Builds release APK + SHA-256 on v* tags
+├── .github/
+│   ├── release.yml                       # GitHub Release Notes category configuration
+│   ├── scripts/
+│   │   ├── resolve_release.py            # Merged PR detector & SemVer tag resolver
+│   │   └── generate_changelog.py         # Structured Markdown changelog generator
+│   └── workflows/
+│       ├── build.yml                     # Static tests, unit tests & debug APK artifact
+│       └── release.yml                   # Tag, PR-merge & manual APK release workflow
+├── tests/
+│   └── test_devops_contracts.py          # Static contract test suite (Python unittest)
 ├── app/
 │   ├── build.gradle.kts
 │   └── src/
@@ -73,6 +80,31 @@ FeurTok/
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug -Pfeurtok.repo=<your-username>/FeurTok
 ```
+
+## Release Automation (GitHub Actions)
+
+FeurTok includes an automated release workflow (`.github/workflows/release.yml`) that runs static contract tests, executes Android unit tests (`./gradlew testDebugUnitTest`), builds the Release APK + SHA-256 checksum, generates a structured changelog, and publishes a GitHub Release compatible with the in-app `UpdateChecker`.
+
+### Supported Release Triggers
+1. **Version Tag Push (`v*`):**
+   ```bash
+   git tag -a v0.2.0 -m "Release v0.2.0"
+   git push origin v0.2.0
+   ```
+   Builds `FeurTok-v0.2.0.apk` and `FeurTok-v0.2.0.apk.sha256` and publishes the release with a categorized changelog.
+2. **Automatic Pull Request Merge (`main` / `master`):**
+   Whenever a Pull Request (from the same repository or a fork) is merged into `main` or `master`, the workflow verifies the merged PR via GitHub's API, resolves the next SemVer tag (`vX.Y.Z` based on `app/build.gradle.kts` `versionName` and existing tags — automatically bumping the patch version if `v<versionName>` already exists), builds and tests the Release APK, creates & pushes the annotated tag, and publishes the GitHub Release with full changelog and PR reference. Unmerged closed PRs and non-PR direct commits do not trigger automatic PR releases.
+3. **Manual Dispatch (`workflow_dispatch`):**
+   Trigger **Release FeurTok APK** manually from the **Actions** tab with optional `tag` (e.g. `v0.2.0-rc.1`) and `prerelease` inputs.
+
+### Optional Signing Secrets
+Configure these in **Settings → Secrets and variables → Actions** to sign release APKs with your production keystore:
+- `FEURTOK_KEYSTORE_BASE64` — Base64-encoded `.jks`/`.keystore` file
+- `FEURTOK_KEYSTORE_PASS` — Keystore password
+- `FEURTOK_KEY_ALIAS` — Key alias (defaults to `feurtok` if omitted)
+- `FEURTOK_KEY_PASS` — Key password (defaults to `FEURTOK_KEYSTORE_PASS` if omitted)
+
+If `FEURTOK_KEYSTORE_BASE64` is not set, the workflow safely falls back to debug signing and notes this status in the generated release changelog.
 
 ## Disclaimer
 
