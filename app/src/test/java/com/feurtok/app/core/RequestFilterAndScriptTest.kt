@@ -80,11 +80,11 @@ class RequestFilterAndScriptTest {
         assertTrue(css.contains("#feurtok-watch-shell"))
         assertTrue(css.contains("html.feurtok-shell-open"))
         assertTrue(css.contains("overflow-x: hidden !important;"))
-        assertTrue(css.contains("#0E0E0E"))
+        assertTrue(css.contains("#080A0F"))
         assertTrue(css.contains("html.feurtok-search-page"))
         assertTrue(css.contains("html.feurtok-profile-page"))
         assertTrue(css.contains("html.feurtok-login-page"))
-        assertTrue(css.contains("--tux-colorBGPrimary: #0E0E0E"))
+        assertTrue(css.contains("--tux-colorBGPrimary: #080A0F"))
         assertTrue(css.contains("a[href^=\"/live\"]"))
         assertFalse(css.contains("[data-e2e=\"comment-list\"]"))
 
@@ -112,6 +112,81 @@ class RequestFilterAndScriptTest {
         assertTrue(script.contains("PAGE_SIZE_PRESETS = [4, 8, 12, 16, 20]"))
         assertTrue(script.contains("hideOpenAppPrompts"))
         assertTrue(script.contains("pageBatchSize: 12"))
+    }
+
+    @Test
+    fun profileSidebarRemovalCoversHashedContainersAndComputedStyles() {
+        val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
+        assertTrue(css.contains("[data-e2e=\"nav-sidebar\"]"))
+        assertTrue(css.contains("[data-e2e=\"side-nav\"]"))
+        assertTrue(css.contains("[class*=\"SideNav\"]"))
+        assertTrue(css.contains("[class*=\"Sider\"]"))
+        assertTrue(css.contains("[class*=\"LeftBar\"]"))
+        assertTrue(css.contains("html.feurtok-profile-page aside:not(.ft-watch-aside)"))
+        assertTrue(css.contains("html.feurtok-profile-page nav:not([role=\"tablist\"])"))
+        assertTrue(css.contains("grid-template-columns: repeat(3, minmax(0, 1fr)) !important;"))
+
+        val script = TikTokScriptBuilder.buildInjectionScript(
+            effectiveBlocked = Surface.defaultBlockedSet(),
+            feedLayout = FeedLayout.GRID_2COL,
+            pageBatchSize = 8,
+            videoLinkBehavior = VideoLinkBehavior.WATCH_VIEW,
+            forcePureDark = true,
+            backgroundPlayback = false,
+        )
+        assertTrue(script.contains("window.getComputedStyle"))
+        assertTrue(script.contains("[data-e2e=\"nav-foryou\"]"))
+        assertTrue(script.contains("containsProfileContent"))
+        assertTrue(script.contains("hideLeftSidebarElement"))
+        assertTrue(script.contains("grid-template-columns"))
+        assertTrue(script.contains("margin-left"))
+        assertTrue(script.contains("padding-left"))
+    }
+
+    @Test
+    fun fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup() {
+        val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
+        assertTrue(css.contains("touch-action: pan-y !important;"))
+        assertTrue(css.contains("overscroll-behavior-y: contain !important;"))
+        assertTrue(css.contains("height: 100% !important;"))
+
+        val script = TikTokScriptBuilder.buildInjectionScript(
+            effectiveBlocked = Surface.defaultBlockedSet(),
+            feedLayout = FeedLayout.GRID_2COL,
+            pageBatchSize = 8,
+            videoLinkBehavior = VideoLinkBehavior.WATCH_VIEW,
+            forcePureDark = true,
+            backgroundPlayback = false,
+        )
+        assertTrue(script.contains("lastShellSignature"))
+        assertTrue(script.contains("lastWatchSignature"))
+        assertTrue(script.contains("savedGridScrollTop"))
+        assertTrue(script.contains("ensureShellScrollable"))
+        assertTrue(script.contains("releaseVideoElement"))
+        assertTrue(script.contains("v.removeAttribute('src')"))
+        assertTrue(script.contains("requestAnimationFrame"))
+    }
+
+    @Test
+    fun liquidGlassDarkThemeIncludesTokensBackdropBlurFallbackAndFocusRing() {
+        val cssDark = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
+        val cssLightHost = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = false)
+
+        for (css in listOf(cssDark, cssLightHost)) {
+            assertTrue(css.contains("--ft-canvas: #080A0F;"))
+            assertTrue(css.contains("--ft-glass-bg:"))
+            assertTrue(css.contains("--ft-glass-bg-elevated:"))
+            assertTrue(css.contains("--ft-glass-border:"))
+            assertTrue(css.contains("--ft-glass-highlight:"))
+            assertTrue(css.contains("backdrop-filter:"))
+            assertTrue(css.contains("-webkit-backdrop-filter:"))
+            assertTrue(css.contains("inset 0 1px 0"))
+            assertTrue(css.contains("@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))"))
+            assertTrue(css.contains(":focus-visible"))
+        }
+
+        // Specificity guardrail: forcePureDark must not override FeurTok Liquid Glass shells
+        assertTrue(cssDark.contains(":not(#feurtok-yt-shell):not(#feurtok-watch-shell):not([class*=\"ft-glass\"])"))
     }
 
     @Test

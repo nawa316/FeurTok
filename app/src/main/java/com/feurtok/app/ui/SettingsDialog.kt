@@ -56,7 +56,7 @@ class SettingsDialog(
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(MonochromeTokens.SURFACE)
+            background = MonochromeTokens.ambientCanvasBackground(context)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -98,7 +98,10 @@ class SettingsDialog(
         root.addView(footerContainer)
 
         dialog.setContentView(root)
-        dialog.window?.let { MonochromeTokens.styleFullscreenWindow(it) }
+        dialog.window?.let { window ->
+            MonochromeTokens.styleFullscreenWindow(window)
+            MonochromeTokens.applyWindowBlurIfSupported(window, blurBehindRadiusPx = 24)
+        }
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 if (currentSection != Section.OVERVIEW) {
@@ -139,15 +142,32 @@ class SettingsDialog(
         if (currentSection != Section.OVERVIEW) {
             val backRow = TextView(context).apply {
                 text = "← Back"
-                setTextColor(MonochromeTokens.ON_SURFACE_VARIANT)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(MonochromeTokens.ON_SURFACE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = MonochromeTokens.dp(context, 38f)
                 setPadding(
-                    0,
-                    MonochromeTokens.dp(context, 4f),
-                    MonochromeTokens.dp(context, 12f),
-                    MonochromeTokens.dp(context, 10f),
+                    MonochromeTokens.dp(context, 14f),
+                    MonochromeTokens.dp(context, 8f),
+                    MonochromeTokens.dp(context, 16f),
+                    MonochromeTokens.dp(context, 8f),
                 )
+                background = MonochromeTokens.glassSurface(
+                    context = context,
+                    fillColor = MonochromeTokens.SURFACE_CONTAINER,
+                    topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                    bottomRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                    strokeColor = MonochromeTokens.OUTLINE_VARIANT,
+                    strokeWidthDp = 1f,
+                )
+                MonochromeTokens.applySoftShadow(this, 3f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin = MonochromeTokens.dp(context, 10f)
+                }
                 setOnClickListener { navigateTo(Section.OVERVIEW) }
             }
             headerContainer.addView(backRow)
@@ -184,19 +204,32 @@ class SettingsDialog(
         val timer = timerManager.state()
 
         if (snap.permanentLock) {
-            bodyContainer.addView(
-                MonochromeTokens.makeBody(
-                    context,
-                    "Permanent lock is active. Frozen blocks cannot be turned off without reinstalling.",
+            val lockBanner = MonochromeTokens.makeBody(
+                context,
+                "Permanent lock is active. Frozen blocks cannot be turned off without reinstalling.",
+            ).apply {
+                background = MonochromeTokens.glassCardBackground(
+                    context = context,
+                    fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
+                    radiusDp = MonochromeTokens.CORNER_M_DP,
+                    strokeColor = MonochromeTokens.OUTLINE,
+                    strokeWidthDp = 1f,
+                )
+                setPadding(
+                    MonochromeTokens.dp(context, 16f),
+                    MonochromeTokens.dp(context, 12f),
+                    MonochromeTokens.dp(context, 16f),
+                    MonochromeTokens.dp(context, 12f),
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    setPadding(
-                        MonochromeTokens.dp(context, 4f),
-                        0,
-                        MonochromeTokens.dp(context, 4f),
-                        MonochromeTokens.dp(context, 8f),
-                    )
+                    bottomMargin = MonochromeTokens.dp(context, 8f)
                 }
-            )
+            }
+            MonochromeTokens.applySoftShadow(lockBanner, 4f)
+            bodyContainer.addView(lockBanner)
         }
 
         bodyContainer.addView(MonochromeTokens.makeSectionLabel(context, "Intentional FYP"))
@@ -407,12 +440,12 @@ class SettingsDialog(
         val remMs = timer.effectiveRemainingMs(now)
         val statusCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.cardBackground(
-                context,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_L_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
+            background = MonochromeTokens.glassCardBackground(
+                context = context,
+                fillColor = MonochromeTokens.GLASS_FILL_ELEVATED,
+                radiusDp = MonochromeTokens.CORNER_L_DP,
+                strokeColor = MonochromeTokens.OUTLINE,
+                strokeWidthDp = 1f,
             )
             setPadding(
                 MonochromeTokens.dp(context, 20f),
@@ -421,6 +454,7 @@ class SettingsDialog(
                 MonochromeTokens.dp(context, 18f),
             )
         }
+        MonochromeTokens.applySoftShadow(statusCard, 6f)
         statusCard.addView(
             MonochromeTokens.makeTitleLarge(context, "${UnlockTimerManager.formatDuration(remMs)} remaining")
         )
@@ -550,31 +584,47 @@ class SettingsDialog(
         val previewBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = MonochromeTokens.cardBackground(
-                context,
-                MonochromeTokens.SURFACE_CONTAINER,
-                MonochromeTokens.CORNER_L_DP,
-                MonochromeTokens.OUTLINE_VARIANT,
-                1f,
+            background = MonochromeTokens.glassCardBackground(
+                context = context,
+                fillColor = MonochromeTokens.GLASS_CHROME,
+                radiusDp = MonochromeTokens.CORNER_XL_DP,
+                strokeColor = MonochromeTokens.OUTLINE,
+                strokeWidthDp = 1f,
             )
             setPadding(
-                MonochromeTokens.dp(context, 12f),
-                MonochromeTokens.dp(context, 14f),
-                MonochromeTokens.dp(context, 12f),
-                MonochromeTokens.dp(context, 14f),
+                MonochromeTokens.dp(context, 10f),
+                MonochromeTokens.dp(context, 10f),
+                MonochromeTokens.dp(context, 10f),
+                MonochromeTokens.dp(context, 10f),
             )
         }
+        MonochromeTokens.applySoftShadow(previewBar, 6f)
         for (tab in snap.visibleTabs()) {
+            val isLanding = tab == snap.effectiveLandingTab()
             previewBar.addView(
                 TextView(context).apply {
                     text = tab.label
                     setTextColor(
-                        if (tab == snap.effectiveLandingTab()) MonochromeTokens.PRIMARY
+                        if (isLanding) MonochromeTokens.ON_PRIMARY
                         else MonochromeTokens.ON_SURFACE_VARIANT
                     )
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     gravity = Gravity.CENTER
+                    setPadding(
+                        MonochromeTokens.dp(context, 8f),
+                        MonochromeTokens.dp(context, 8f),
+                        MonochromeTokens.dp(context, 8f),
+                        MonochromeTokens.dp(context, 8f),
+                    )
+                    if (isLanding) {
+                        background = MonochromeTokens.roundedSurface(
+                            context = context,
+                            fillColor = MonochromeTokens.PRIMARY,
+                            topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                            bottomRadiusDp = MonochromeTokens.CORNER_FULL_DP,
+                        )
+                    }
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -653,7 +703,7 @@ class SettingsDialog(
             MonochromeTokens.makeSwitchRow(
                 context = context,
                 title = "Force pure dark",
-                summary = "Override TikTok surfaces with true #0E0E0E dark backgrounds",
+                summary = "Override TikTok surfaces with deep #080A0F obsidian dark backgrounds",
                 initialChecked = snap.forcePureDark,
             ) { checked ->
                 config.setForcePureDark(checked)
