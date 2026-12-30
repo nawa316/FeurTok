@@ -1,114 +1,142 @@
-# Product Requirements Document (PRD) — FeurTok UI/UX Fix & Liquid Glass Redesign
+# Product Requirements Document (PRD): GitHub Actions Tag & PR-Merge APK Release Workflow
 
-**Project:** FeurTok (`proj-44a26f0f`)
-**Platform:** Android (Kotlin, Min SDK 26, Target SDK 35) + Injected WebView JS/CSS (`tiktok.com`)
-**Status:** Planning Approved (Ready for Architecture & Design)
+**Proyek:** FeurTok (`proj-3afe50ff`)  
+**Versi Dokumen:** 1.0  
+**Author:** Project Manager (PM)  
+**Status:** Ready for Architecture & Human Approval Gate #1  
 
 ---
 
 ## 1. Ringkasan Eksekutif & Konteks
 
-FeurTok adalah aplikasi Android berbasis WebView untuk mengakses TikTok dengan pendekatan anti-doomscrolling (FYP grid bergaya YouTube dengan paginasi eksplisit, Watch View non-swipe, pemblokiran permukaan adiktif, dan Unlock Timer). Karena WebView menggunakan User-Agent desktop Chrome agar API feed TikTok tetap lengkap, terdapat dua bug UX kritis pada tampilan mobile serta kebutuhan pembaruan visual:
+Repositori **FeurTok** saat ini sudah memiliki dua workflow dasar:
+- `.github/workflows/build.yml` — menjalankan unit test (`./gradlew testDebugUnitTest`) dan build debug APK pada `push` dan `pull_request` ke `main`/`master`.
+- `.github/workflows/release.yml` — hanya berjalan pada `push` tag `v*` dan `workflow_dispatch`, menggunakan shallow checkout default (`fetch-depth: 1`), serta hanya mengandalkan `generate_release_notes: true` tanpa kategorisasi changelog, tanpa ringkasan artefak/checksum di body rilis, dan **belum mendukung trigger otomatis saat Pull Request di-merge**.
 
-1. **Bug Halaman Profile:** Sidebar navigasi sebelah kiri versi desktop TikTok masih terlihat atau menyisakan gutter/margin kiri sehingga konten profil tidak tampil penuh (*full-width*) dan terfokus seperti aplikasi TikTok mobile asli.
-2. **Bug FYP Scroll Lock:** Setelah menonton beberapa video di FYP (membuka dan menutup Watch View berulang kali atau saat batch feed baru masuk), halaman FYP terkadang macet dan tidak bisa di-scroll ke bawah.
-3. **Redesign Tema Apple Liquid Glass (Dark Mode):** Mengubah tampilan aplikasi (baik WebView shell/halaman injeksi maupun chrome/dialog Android native) ke bahasa desain *Liquid Glass* ala Apple—permukaan *translucent frosted glass*, efek *backdrop-blur*, border tipis bercahaya (*specular hairline border*), shadow lembut berlapis, dan tetap nyaman di mata pada *dark mode*.
+Selain itu, aplikasi Android FeurTok memiliki `UpdateChecker.kt` yang memeriksa `https://api.github.com/repos/<owner>/<repo>/releases/latest`, membandingkan `tag_name` berformat SemVer (`vX.Y.Z`) terhadap `BuildConfig.VERSION_NAME` (`app/build.gradle.kts`, saat ini `0.1.5`), dan menampilkan `body` (changelog) rilis di dalam dialog in-app update.
+
+**Tujuan:** Menghadirkan pipeline GitHub Actions release yang andal, aman, dan otomatis sehingga:
+1. Push tag SemVer (`v*`) memicu build Release APK, perhitungan SHA-256, pembuatan changelog lengkap, dan publikasi GitHub Release.
+2. **Merge Pull Request** ke branch utama (`main`/`master`) secara otomatis memicu proses rilis APK lengkap dengan penentuan tag SemVer deterministik dan changelog terstruktur.
 
 ---
 
 ## 2. Scope & Non-Goals
 
 ### In-Scope
-- **Perbaikan Bug Profile Left Sidebar (`TikTokScriptBuilder.kt`):** Menyembunyikan seluruh variasi sidebar kiri desktop TikTok (termasuk selector semantik, *hashed class*, `<aside>`, `nav`, dan panel fixed-left) serta menormalkan *computed* `margin-left`/`padding-left`/`grid-template-columns` agar halaman profil tampil 100% full-width mobile-native.
-- **Perbaikan Bug FYP Scroll Lock (`TikTokScriptBuilder.kt`, `FeurWebView.kt`):** Menghilangkan penyebab scroll freeze setelah menonton beberapa video (mencegah rewrite `innerHTML` berulang tanpa perubahan state, menjaga & memulihkan posisi scroll `#feurtok-yt-shell`, membersihkan scroll-lock & fokus saat `closeWatchView()`, menegakkan `overflow-y: auto; touch-action: pan-y; overscroll-behavior-y: contain`, serta memastikan `FeurWebView` tidak pernah memblokir gesture scroll vertikal).
-- **Tema Apple Liquid Glass Dark Mode:**
-  - **WebView UI (`TikTokScriptBuilder.kt`):** Translucent glass cards, `backdrop-filter: blur(...) saturate(180%)`, border tipis bercahaya `rgba(255,255,255,0.14–0.24)` + inner top highlight, shadow lembut, ambient dark canvas nyaman di mata (`#07080B`–`#0D1017`), diterapkan pada FYP Grid, Watch View, Pagination Dock, Duration Chips, Search, Profile, dan Login.
-  - **Native Android UI (`MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`):** Glass layered drawables (translucent fill + gradient luminous stroke + inner highlight sheen + soft elevation shadow) dengan dukungan blur opsional API 31+ (`RenderEffect` / window blur) dan fallback translucent elegan untuk API 26–30.
-- **Dokumentasi & Pengujian:** Pembaruan `docs/DESIGN.md`, penambahan unit test di `app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt`, verifikasi CI/CD (`.github/workflows/build.yml`), serta commit, push, dan pull request.
+1. Pembaruan/penambahan workflow GitHub Actions di `.github/workflows/release.yml` (dan workflow pendukung/reusable bila diperlukan sesuai keputusan Architect).
+2. Konfigurasi kategorisasi release notes di `.github/release.yml` serta mekanisme pembuatan changelog lengkap (mencakup PR/commit sejak tag sebelumnya, kategori perubahan, dan metadata artefak APK + SHA-256).
+3. Mekanisme resolusi versi & auto-tagging SemVer (`vX.Y.Z`) saat PR di-merge agar sinkron dengan `app/build.gradle.kts` dan kompatibel dengan `UpdateChecker.kt`.
+4. Integrasi static contract test suite (Python `unittest`) pada `.github/workflows/build.yml` dan `.github/workflows/release.yml` (mengikuti *episodic memory* `ep-7a939c2e`).
+5. Pembaruan dokumentasi penggunaan & konfigurasi secrets/release di `README.md`.
 
-### Non-Goals (Out of Scope)
-- Tidak mengubah backend, server, atau database (aplikasi ini murni client-side Android/WebView).
-- Tidak menghapus atau melemahkan fitur inti anti-doomscrolling (paginasi FYP, pemblokiran infinite scroll/Live/Shop/Ads, Unlock Timer, Permanent Lock).
-- Tidak menambahkan dependensi pihak ketiga berat yang tidak diperlukan (tetap memakai AndroidX/WebKit dan Kotlin standar yang sudah ada).
-- Tidak mengubah kebijakan Google OAuth di WebView.
+### Non-Goals
+1. Perubahan logika fitur aplikasi Android (`app/src/main/java/**`, UI, WebView, atau `UpdateChecker.kt`).
+2. Publikasi ke Google Play Store atau F-Droid.
+3. Pembuatan/penyimpanan file keystore produksi di dalam repositori (tetap dikelola user melalui GitHub Repository Secrets).
 
 ---
 
-## 3. Analisis Akar Masalah Teknis (Baseline Codebase)
+## 3. User Stories & Functional Requirements
 
-1. **Profile Sidebar Bug (`TikTokScriptBuilder.kt`):**
-   - CSS saat ini hanya menyembunyikan `[data-e2e="nav-sidebar"]`, `[class*="DivSideNavContainer"]`, dan `[class*="SideNavContainer"]`, sehingga melewatkan variasi elemen sidebar kiri terbaru (`aside`, `nav`, `[class*="Sider"]`, `[class*="SideNav"]`, `[class*="LeftBar"]`, atau container ancestor dari `[data-e2e="nav-foryou"]`).
-   - Fungsi `enforceProfileMobileWidth()` hanya memeriksa *inline style* (`el.style.marginLeft`), padahal TikTok menerapkan offset kiri (`240px`) melalui CSS class (*computed style*).
-2. **FYP Scroll Lock Bug (`TikTokScriptBuilder.kt` & `FeurWebView.kt`):**
-   - `window.__feurtokSweep()` dan `addItems()` memanggil `renderShell()` yang selalu menimpa `shell.innerHTML = ...` secara penuh meski daftar item/halaman/filter tidak berubah. Pada Android Chromium WebView, penghancuran DOM berulang di dalam container `position: fixed; overflow-y: auto` saat/setelah membuka Watch View merusak *scroll compositor layer* dan mereset/mengunci scroll vertikal.
-   - `renderWatchShell()` juga ikut dipanggil ulang saat `__feurtokSweep()` berjalan ketika `state.watchVideo` aktif.
-   - `closeWatchView()` menghapus `#feurtok-watch-shell` tanpa memulihkan posisi scroll `#feurtok-yt-shell`, tanpa memastikan `touch-action: pan-y` dan `overflow-y: auto` aktif kembali, dan tanpa membersihkan potensi scroll-lock dari DOM TikTok di belakang layar.
+### User Stories
+- **US-01 (Maintainer — Tag Release):** Sebagai maintainer, saya ingin mendorong tag git seperti `v0.2.0` agar GitHub Actions otomatis menjalankan unit test, membangun Release APK + file SHA-256, menyusun changelog lengkap, dan mempublikasikan GitHub Release.
+- **US-02 (Maintainer — PR Merge Release):** Sebagai maintainer, saya ingin setiap Pull Request yang di-merge ke `main`/`master` otomatis memicu build Release APK dan mempublikasikan GitHub Release lengkap dengan changelog tanpa langkah tagging manual yang rawan lupa.
+- **US-03 (End User — In-App Update & Verifikasi):** Sebagai pengguna FeurTok, saya ingin melihat changelog yang jelas dan terstruktur di halaman GitHub Release maupun dialog in-app `UpdateChecker.kt`, serta mengunduh APK beserta checksum SHA-256.
 
----
-
-## 4. User Stories & Acceptance Criteria (Objektif & Teruji QA)
-
-### US-1: Halaman Profile Full-Width Tanpa Sidebar Kiri
-> Sebagai pengguna FeurTok di HP, saya ingin saat membuka profil TikTok (`/@username` atau `/profile`), sidebar navigasi sebelah kiri benar-benar hilang dan tampilan profil memenuhi lebar layar secara rapi seperti aplikasi TikTok mobile asli.
-
-- **AC-01:** Saat berada di rute profil (`isProfileRoute(location.pathname) === true`), seluruh variasi sidebar navigasi kiri desktop TikTok (termasuk `[data-e2e="nav-sidebar"]`, `[class*="SideNav"]`, `[class*="Sider"]`, `<aside>`/`<nav>` navigasi kiri, dan container ancestor dari link navigasi samping) tersembunyi (`display: none !important`).
-- **AC-02:** Fungsi penormalan layout profil memeriksa `window.getComputedStyle(el)` (bukan hanya `el.style`) untuk menghapus `margin-left` / `padding-left` berlebih (mis. offset sidebar `>= 40px`) dan memaksa container utama profil menggunakan lebar `100%` tanpa *horizontal scroll* (`scrollWidth <= clientWidth`).
-- **AC-03:** Grid video profil (`user-post-item-list`, `user-liked-item-list`, `favorites-item-list`, `user-repost-item-list`) tetap tampil 3 kolom simetris memenuhi lebar layar dengan header profil (avatar, handle, statistik, tombol aksi, tab) terpusat/rapi.
-
-### US-2: FYP Tetap Lancar Di-Scroll Ke Bawah Setelah Menonton Beberapa Video
-> Sebagai pengguna FeurTok, saya ingin bisa membuka dan menutup banyak video di FYP secara berulang tanpa pernah mengalami layar FYP macet / tidak bisa di-scroll ke bawah.
-
-- **AC-04:** `renderShell()` menerapkan *render-signature diffing* (hanya menulis ulang DOM saat feedKey, page, pageSize, filter, jumlah/ID item pada halaman aktif, loadingNext, atau authRequired benar-benar berubah) sehingga sweep periodik atau event minor tidak menghancurkan scroll container.
-- **AC-05:** Posisi scroll vertikal `#feurtok-yt-shell` (`scrollTop`) disimpan sebelum `openWatchView()` dan dipulihkan saat `closeWatchView()`, serta `#feurtok-yt-shell` dan `#feurtok-watch-shell` secara eksplisit memiliki `overflow-y: auto !important; touch-action: pan-y !important; overscroll-behavior-y: contain !important; height: 100% !important;`.
-- **AC-06:** `window.__feurtokSweep()` tidak menulis ulang `renderWatchShell()` jika video yang sedang diputar di `state.watchVideo` sama dengan yang sudah ter-render, dan `closeWatchView()` selalu membersihkan elemen video, menghapus `#feurtok-watch-shell`, menyinkronkan class `feurtok-shell-open`, serta memastikan `#feurtok-yt-shell` tetap interaktif (`pointer-events: auto`).
-
-### US-3: Tema Apple Liquid Glass (Dark Mode Comfortable)
-> Sebagai pengguna FeurTok, saya ingin antarmuka aplikasi memiliki estetika Apple Liquid Glass (translucent frosted glass, backdrop-blur, border tipis bercahaya, shadow lembut) yang tetap nyaman digunakan dalam mode gelap.
-
-- **AC-07 (WebView Liquid Glass):** CSS injeksi di `TikTokScriptBuilder.kt` menggunakan token warna dark-glass (`--ft-glass-bg`, `--ft-glass-bg-elevated`, `--ft-glass-border`, `--ft-glass-highlight`, `--ft-glass-shadow`, `--ft-canvas`), efek `backdrop-filter: blur(...) saturate(180%)` + `-webkit-backdrop-filter`, border tipis bercahaya (`1px solid rgba(255,255,255,0.14–0.22)` + inner top highlight `inset 0 1px 0 rgba(255,255,255,0.20)`), dan soft shadow pada kartu video, chip filter, pagination dock, Watch View topbar/info/aside, serta kartu Search/Profile.
-- **AC-08 (Native Android Liquid Glass):** `MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, dan `themes.xml` diperbarui dengan permukaan translucent dark glass, border tipis bercahaya (gradient stroke / inner specular highlight), shadow lembut, dan top bar / bottom nav dock / modal card / floating timer pill bergaya Liquid Glass.
-- **AC-09 (Kenyamanan Dark Mode & Kontras):** Teks utama (`>= #F2F5FA`) dan teks sekunder (`>= rgba(242,245,250,0.70)`) di atas permukaan glass gelap memenuhi keterbacaan minimal rasio kontras WCAG AA (`>= 4.5:1` untuk teks normal, `>= 3:1` untuk teks besar/kontrol UI) tanpa silau berlebih.
+### Functional Requirements
+- **FR-01 — Tag-Based Release Trigger:** Workflow harus terpicu oleh `push` tag dengan pola `v*` (mis. `v0.1.6`, `v1.0.0`, `v1.0.0-rc.1`).
+- **FR-02 — Merged Pull Request Release Trigger:** Ketika PR di-merge ke branch utama (`main` atau `master`), workflow otomatis:
+  - Memverifikasi bahwa event berasal dari PR yang benar-benar di-merge (bukan sekadar closed/unmerged).
+  - Menentukan tag SemVer target (`vX.Y.Z`) berdasarkan `versionName` di `app/build.gradle.kts` dan tag git yang sudah ada.
+  - Membuat & mendorong tag rilis secara aman, lalu langsung menjalankan build APK & publikasi GitHub Release dalam alur yang tidak terblokir oleh limitasi `GITHUB_TOKEN` (yang tidak mentrigger workflow sekunder pada tag push).
+- **FR-03 — Manual Dispatch Support:** Mempertahankan `workflow_dispatch` dengan input opsional (mis. custom tag / flag prerelease) untuk kebutuhan rilis darurat atau uji manual.
+- **FR-04 — Complete Structured Changelog:** Setiap rilis harus menghasilkan changelog lengkap yang memuat:
+  - Ringkasan perubahan terstruktur per kategori (menggunakan `.github/release.yml` dan/atau generator changelog dari riwayat commit/PR sejak tag sebelumnya dengan `fetch-depth: 0`).
+  - Daftar commit/PR yang masuk dalam rilis tersebut (beserta referensi PR jika dipicu dari merge PR).
+  - Informasi artefak (nama file `FeurTok-<tag>.apk`, nilai checksum `SHA-256`, dan keterangan status signing).
+- **FR-05 — Build, Test & Artifact Integrity:** Sebelum merilis APK, pipeline wajib menjalankan:
+  1. Static contract tests (Python `unittest`).
+  2. Unit tests Android (`./gradlew testDebugUnitTest --stacktrace`).
+  3. Build Release APK (`./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace`) dengan dukungan optional signing keystore via GitHub Secrets (`FEURTOK_KEYSTORE_BASE64`, `FEURTOK_KEYSTORE_PASS`, `FEURTOK_KEY_ALIAS`, `FEURTOK_KEY_PASS`).
+  4. Pengemasan artefak `FeurTok-<tag>.apk` dan `FeurTok-<tag>.apk.sha256` yang dilampirkan ke GitHub Release.
+- **FR-06 — Concurrency & Security Hardening:**
+  - Menggunakan `permissions` minimal yang eksplisit (`contents: write`, `pull-requests: read`).
+  - Menggunakan `concurrency` group pada pipeline rilis dengan `cancel-in-progress: false` agar dua PR yang di-merge berdekatan tidak saling menimpa tag/rilis.
+  - Tidak mengekspos secrets ke kode PR yang belum di-merge.
 
 ---
 
-## 5. Skenario Negatif & Edge Cases (EC-01..EC-05)
+## 4. Acceptance Criteria (AC)
 
-- **EC-01 (Hashed / Dynamic TikTok Sidebar on Profile):** Jika TikTok merender sidebar kiri menggunakan nama class acak/hashed (tanpa `DivSideNavContainer`) tetapi berupa `<aside>`/`<nav>` di tepi kiri (`left <= 8px`, lebar `140–320px`, tinggi `>= 50%` viewport) atau memiliki child `[data-e2e="nav-foryou"]` / `[data-e2e="nav-following"]`, skrip profil tetap mendeteksi dan menyembunyikannya serta menghapus *computed* `margin-left`/`padding-left` pada container konten utama.
-- **EC-02 (Stress Test Buka-Tutup Watch View >= 5 Video + Background Fetch):** Membuka 5+ video berturut-turut (termasuk berpindah via "Rekomendasi Selanjutnya", menutup dengan tombol "← Back to grid" maupun tombol Back Android, sembari payload `addItems()` masuk di latar belakang) tidak boleh membuat `#feurtok-yt-shell` kehilangan kemampuan scroll vertikal atau meninggalkan `#feurtok-watch-shell` yatim (*orphaned*).
-- **EC-03 (Graceful Fallback Android API 26–30 & WebView Tanpa Hardware Blur):** Pada perangkat Android API 26–30 (di mana `RenderEffect.createBlurEffect` / `setBackgroundBlurRadius` tidak tersedia) atau WebView yang menonaktifkan `backdrop-filter`, seluruh API spesifik versi dibungkus guard `Build.VERSION.SDK_INT >= Build.VERSION_CODES.S` (API 31) dan fallback warna translucent dark glass tetap tajam, terbaca, dan bebas `NoSuchMethodError` / crash.
-- **EC-04 (Kompatibilitas Grayscale & Force Pure Dark):** Saat pengguna mengaktifkan mode **Grayscale** atau mematikan/menyalakan **Force Pure Dark** di Settings, tema Liquid Glass tetap menjaga keterbacaan kontras, tidak memunculkan warna menyilaukan, dan tidak mengganggu layout profil maupun scroll FYP.
-- **EC-05 (Transisi Antar Tab & Native Bypass):** Berpindah dari FYP -> Watch View -> "Interact on TikTok" (`nativeBypass = true`) -> kembali ke FYP -> pindah ke Search -> pindah ke Profile -> kembali ke FYP harus selalu menyinkronkan class `feurtok-shell-open`, `feurtok-profile-page`, `feurtok-search-page` dengan benar sehingga scroll halaman Search/Profile/Login tidak pernah terkunci oleh `html.feurtok-shell-open`.
-
----
-
-## 6. Risiko & Mitigasi (Berdasarkan Episodic Memory & Learned Rules)
-
-| Risiko | Dampak | Mitigasi |
+| ID | Kriteria Penerimaan (Objektif & Terukur) | Metode Verifikasi |
 |---|---|---|
-| Perubahan nama CSS class TikTok web (hashed class) | Sidebar kiri profil muncul kembali | Kombinasikan selector atribut `data-e2e`/semantik + deteksi geometris/struktural JS berbasis `getComputedStyle` & bounding rect pada `enforceProfileMobileWidth()`. |
-| `innerHTML` re-render berulang di Android WebView | Scroll FYP macet & video Watch View berkedip | Terapkan signature diffing sebelum render, simpan/pulihkan `scrollTop`, dan kunci `touch-action: pan-y` + `overscroll-behavior-y: contain`. |
-| Crash API blur pada Android API 26–30 | Crash saat membuka Settings/Dialog | Gunakan `Build.VERSION.SDK_INT >= Build.VERSION_CODES.S` guard dan LayerDrawable translucent glass sebagai baseline universal. |
-| Keterbatasan binary Android SDK / Gradle di sandbox (ref: `ep-7ed12665`) | Build/test lokal bisa gagal jika SDK tidak terpasang | QA menulis & menjalankan unit test Kotlin (`RequestFilterAndScriptTest.kt`) + fallback static contract verification jika toolchain Gradle tidak tersedia, serta DevOps memverifikasi `.github/workflows/build.yml`. |
+| **AC-01** | `.github/workflows/release.yml` valid secara sintaks YAML dan memiliki trigger `push.tags: ['v*']`, mekanisme trigger saat PR di-merge ke `main`/`master`, serta `workflow_dispatch`. | Static contract test (PyYAML/parser) |
+| **AC-02** | Checkout pada workflow rilis menggunakan `fetch-depth: 0` (full history & tags) agar deteksi tag sebelumnya dan generasi changelog berbasis git log akurat. | Static contract test |
+| **AC-03** | Konfigurasi `.github/release.yml` tersedia dengan kategori perubahan yang jelas (mis. Features, Bug Fixes, CI/Maintenance, Other Changes) dan workflow menghasilkan body changelog lengkap (termasuk daftar perubahan + informasi checksum SHA-256). | Static contract test + simulasi script changelog |
+| **AC-04** | Logika penentuan tag pada PR merge selalu menghasilkan format SemVer `v<major>.<minor>.<patch>` yang valid menurut `UpdateChecker.kt`, serta mengotomatisasi kenaikan patch jika tag `v<versionName>` sudah ada di git. | Unit/contract test pada logika resolusi versi |
+| **AC-05** | Pipeline menjalankan static contract tests dan `./gradlew testDebugUnitTest` sebelum `./gradlew assembleRelease`, menghasilkan `FeurTok-<tag>.apk` dan `FeurTok-<tag>.apk.sha256`, serta melampirkannya pada publikasi GitHub Release. | Static contract test |
+| **AC-06** | `permissions` eksplisit (`contents: write`) dan `concurrency` (`cancel-in-progress: false`) terkonfigurasi; `README.md` terdokumentasi dengan alur rilis tag, PR merge, dan daftar secrets opsional. | Static contract test + review dokumen |
 
 ---
 
-## 7. Backlog Teknis Terurut (Bebas Dependensi Sirkular)
+## 5. Skenario Negatif & Edge Cases (EC)
 
-1. **T-01 — Design Spec Liquid Glass & Profile Mobile (`ui-ux`):** Memperbarui `docs/DESIGN.md` dengan spesifikasi lengkap palet dark-glass, radius blur, specular borders, shadow, aturan kontras WCAG AA, dan layout profil mobile full-width.
-2. **T-02 — Technical Architecture & Contracts (`architect`):** Menyusun desain teknis perbaikan Profile sidebar (CSS + JS computed-style), perbaikan FYP scroll lock (state diffing + scroll restoration + WebView touch safety), dan arsitektur drawable/token Liquid Glass API 26–35.
-3. **T-03a — WebView Bug Fixes & Liquid Glass CSS (`frontend`, paralel dengan T-03b):** Memperbaiki bug Profile sidebar, memperbaiki bug FYP scroll lock, menerapkan Liquid Glass CSS di `TikTokScriptBuilder.kt`, dan memperbarui/menambah unit test di `RequestFilterAndScriptTest.kt`.
-4. **T-03b — Native Android Liquid Glass UI & WebView Scroll Safety (`mobile`, paralel dengan T-03a):** Menerapkan Liquid Glass pada `MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`, serta memverifikasi keamanan scroll vertikal pada `FeurWebView.kt`.
-5. **T-04 — QA Verification & Regression Testing (`qa-tester`, bergantung pada T-03a & T-03b):** Menguji seluruh AC-01..AC-09 dan EC-01..EC-05, menjalankan `./gradlew testDebugUnitTest` (atau static contract test jika sandbox tanpa Android SDK), dan melaporkan hasil QA.
-6. **T-05 — CI/CD Readiness, Commit, Push & PR (`devops`, bergantung pada T-04):** Memverifikasi konfigurasi `.github/workflows/build.yml`, memastikan build/test siap rilis, lalu menyiapkan & mengeksekusi commit, push, dan pull request.
+| ID | Skenario Negatif / Edge Case | Perilaku yang Diharapkan (Terukur) |
+|---|---|---|
+| **EC-01** | **PR Ditutup Tanpa Di-Merge (`merged == false`)** | Workflow rilis TIDAK menjalankan pembuatan tag, build release APK, maupun publikasi GitHub Release (diblokir oleh guard kondisi yang eksplisit). |
+| **EC-02** | **Duplicate Tag saat PR Di-Merge** (`versionName` di `app/build.gradle.kts` sudah memiliki tag `v0.1.5` di git) | Alih-alih gagal dengan error `tag already exists`, resolver otomatis menghitung tag patch berikutnya (`v0.1.6` atau lebih tinggi dari tag SemVer terbaru) sehingga rilis tetap sukses dan terdeteksi lebih baru oleh `UpdateChecker.kt`. |
+| **EC-03** | **Rilis Pertama (Belum Ada Tag Sebelumnya di Repo)** | Generator changelog menangani kondisi tanpa previous tag dengan aman (tidak gagal pada `git describe` / `git rev-list`), dan tetap menghasilkan daftar commit/PR yang valid. |
+| **EC-04** | **Keystore Secrets Tidak Diisi** (`FEURTOK_KEYSTORE_BASE64` kosong) | Step decode keystore dilewati tanpa error; Gradle tetap membangun APK menggunakan fallback debug signing (sesuai `app/build.gradle.kts`), dan catatan rilis tetap terbentuk tanpa membocorkan nilai secret. |
+| **EC-05** | **Pencegahan Double-Release / Infinite Loop & Keamanan Fork PR** | Push tag otomatis oleh workflow tidak memicu rilis ganda/loop tak berujung; event trigger tidak mengeksekusi kode untrusted dari PR yang belum di-merge dengan akses secrets; dan workflow tetap memperhatikan perilaku token pada PR dari fork vs same-repo. |
 
 ---
 
-## 8. Komposisi Tim Dinamis (`team_plan`)
+## 6. Risiko, Batasan Lingkungan & Mitigasi
 
-- **architect (1):** Arsitektur perbaikan 2 bug & sistem token Liquid Glass + code review.
-- **ui-ux (1):** Desain Liquid Glass dark mode & spesifikasi layout profil mobile (`docs/DESIGN.md`).
-- **frontend (1):** Implementasi WebView JS/CSS (`TikTokScriptBuilder.kt`) + unit test (`RequestFilterAndScriptTest.kt`).
-- **mobile (1):** Implementasi Android native UI Liquid Glass (`MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`, `FeurWebView.kt`).
-- **qa-tester (1):** Verifikasi menyeluruh AC-01..AC-09 & EC-01..EC-05.
-- **devops (1):** Verifikasi CI/CD readiness (`.github/workflows/build.yml`) serta eksekusi commit, push, dan PR.
-- **backend (0) & data-engineer (0):** Tidak diperlukan karena proyek murni aplikasi Android client-side UI/Frontend.
+1. **Batasan Sandbox Eksekusi Lokal (Android SDK/Gradle & GitHub Remote):**
+   - *Risiko:* Lingkungan sandbox tidak menyediakan Android SDK/Gradle runtime untuk menjalankan `./gradlew assembleRelease` secara lokal, serta memblokir remote `git push` dan eksekusi live GitHub Actions / CLI `gh`.
+   - *Mitigasi:* Mengadopsi pola teruji (*episodic memory* `ep-7a939c2e`) berupa **Static Contract Test Suite (Python `unittest`)** di direktori `tests/` yang memvalidasi struktur YAML workflow, logika shell/script versioning & changelog (termasuk simulasi skenario EC-01..EC-05), serta keamanan konfigurasi. Handoff manual ke user akan mencantumkan langkah eksplisit untuk `git push`, uji PR merge, dan verifikasi tab **GitHub Actions** di repositori remote.
+2. **Limitasi `GITHUB_TOKEN` pada Chained Tag Push:**
+   - *Risiko:* Di GitHub Actions, tag yang dibuat dan di-push menggunakan `GITHUB_TOKEN` tidak akan mentrigger workflow lain yang mendengarkan `on: push: tags`.
+   - *Mitigasi:* Architect merancang alur terpadu (mis. reusable workflow `workflow_call` atau job berantai dalam `release.yml`) sehingga setelah tag dibuat pada PR merge, job build & publish release langsung dieksekusi dalam run yang sama.
+3. **Akses Secrets & Write Token pada Merged Fork PR:**
+   - *Risiko:* Event `pull_request: types: [closed]` pada PR dari fork tidak memiliki `contents: write` maupun akses secrets (`FEURTOK_KEYSTORE_BASE64`).
+   - *Mitigasi:* Architect mengevaluasi dan memilih mekanisme trigger yang aman dan konsisten (mis. `push` ke `main`/`master` dengan deteksi commit merge PR, atau `pull_request: [closed]` + dokumentasi eksplisit batasan fork PR) tanpa mengorbankan keamanan secrets.
+4. **Kompatibilitas SemVer dengan `UpdateChecker.kt`:**
+   - *Risiko:* Format tag non-SemVer (mis. `release-2026-12-31`) menyebabkan `UpdateChecker.parseSemver()` gagal membandingkan versi dengan `BuildConfig.VERSION_NAME`.
+   - *Mitigasi:* Semua tag otomatis wajib mengikuti pola `v<major>.<minor>.<patch>` dan diverifikasi oleh contract test.
+
+---
+
+## 7. Komposisi Tim (`team_plan`)
+
+Karena scope proyek ini murni **CI/CD & GitHub Actions Release Automation** (tanpa perubahan UI/UX, backend server, frontend web, data pipeline, maupun kode fitur aplikasi Android), komposisi tim ditetapkan secara ramping dan fokus:
+
+| Role | Jumlah | Fokus Tugas |
+|---|---:|---|
+| `architect` | 1 | Merancang arsitektur workflow (`ARCHITECTURE.md`), strategi trigger PR-merge vs tag `v*`, resolusi versi/tag SemVer, desain generator changelog & `.github/release.yml`, serta kontrak pengujian statis. |
+| `devops` | 1 | Mengimplementasikan `.github/workflows/release.yml`, `.github/release.yml`, script pendukung versioning/changelog, update `.github/workflows/build.yml` & `README.md`, serta static contract tests DevOps. |
+| `qa-tester` | 1 | Menulis & menjalankan static contract tests (`tests/`) untuk seluruh AC-01..AC-06 dan EC-01..EC-05, memverifikasi hasil simulasi changelog/versioning, dan menerbitkan QA Report. |
+| `ui-ux` | 0 | Tidak diperlukan (tidak ada perubahan antarmuka). |
+| `backend` | 0 | Tidak diperlukan (tidak ada backend API). |
+| `frontend` | 0 | Tidak diperlukan (tidak ada web frontend). |
+| `data-engineer` | 0 | Tidak diperlukan (tidak ada pipeline data). |
+| `mobile` | 0 | Tidak diperlukan (tidak ada modifikasi kode Kotlin/Android app). |
+
+---
+
+## 8. Backlog Teknis Terurut (Bebas Dependensi Sirkular)
+
+1. **TASK-01 — Arsitektur Release Workflow & Kontrak (`architect`)**  
+   - *Depends on:* None  
+   - *Deliverable:* `ARCHITECTURE.md` berisi diagram alur trigger (Tag `v*`, PR Merge, `workflow_dispatch`), keputusan penanganan `GITHUB_TOKEN` & fork PR, spesifikasi algoritma resolusi versi SemVer, format changelog, dan daftar kontrak QA.
+2. **TASK-02 — Implementasi Workflow, Changelog Config & Dokumentasi (`devops`)**  
+   - *Depends on:* TASK-01  
+   - *Deliverable:* `.github/workflows/release.yml`, `.github/release.yml`, script helper (jika ditentukan di arsitektur), pembaruan `.github/workflows/build.yml` (step static contract test), pembaruan `README.md`, dan `tests/test_devops_contracts.py`.
+3. **TASK-03 — Verifikasi QA & Static Contract Testing (`qa-tester`)**  
+   - *Depends on:* TASK-02  
+   - *Deliverable:* `tests/test_qa_contracts.py` yang menguji seluruh AC-01..AC-06 & EC-01..EC-05, eksekusi `python3 -m unittest discover -s tests -v` (100% PASS), serta `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md`.
+4. **TASK-04 — Validasi Kesiapan Release & Handoff Manual (`devops`)**  
+   - *Depends on:* TASK-03  
+   - *Deliverable:* `docs/devops/DEPLOYMENT_LOG.md` berisi hasil verifikasi akhir dan panduan handoff manual untuk push ke GitHub, konfigurasi Secrets opsional, serta pengujian tag & PR merge di repositori remote.

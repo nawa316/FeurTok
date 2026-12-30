@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run static contract tests (QA & DevOps)
+      - name: Run static contract tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Set up JDK 21
