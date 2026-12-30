@@ -1,69 +1,80 @@
-# Product Requirements Document (PRD): GitHub Actions Tag & PR-Merge APK Release Workflow
+# Product Requirements Document (PRD): Perbaikan Error & Antrean GitHub Actions Workflow + Validasi Graf `needs`
 
-**Proyek:** FeurTok (`proj-3afe50ff`)  
-**Versi Dokumen:** 1.0  
+**Proyek:** FeurTok (`proj-3a54c8a8`)  
+**Versi Dokumen:** 2.0  
 **Author:** Project Manager (PM)  
 **Status:** Ready for Architecture & Human Approval Gate #1  
 
 ---
 
-## 1. Ringkasan Eksekutif & Konteks
+## 1. Ringkasan Eksekutif & Akar Masalah
 
-Repositori **FeurTok** saat ini sudah memiliki dua workflow dasar:
-- `.github/workflows/build.yml` — menjalankan unit test (`./gradlew testDebugUnitTest`) dan build debug APK pada `push` dan `pull_request` ke `main`/`master`.
-- `.github/workflows/release.yml` — hanya berjalan pada `push` tag `v*` dan `workflow_dispatch`, menggunakan shallow checkout default (`fetch-depth: 1`), serta hanya mengandalkan `generate_release_notes: true` tanpa kategorisasi changelog, tanpa ringkasan artefak/checksum di body rilis, dan **belum mendukung trigger otomatis saat Pull Request di-merge**.
+Audit pada pipeline GitHub Actions repositori **FeurTok** (branch `main`) menemukan beberapa cacat kritis yang menyebabkan kegagalan eksekusi workflow rilis dan penumpukan antrean build:
 
-Selain itu, aplikasi Android FeurTok memiliki `UpdateChecker.kt` yang memeriksa `https://api.github.com/repos/<owner>/<repo>/releases/latest`, membandingkan `tag_name` berformat SemVer (`vX.Y.Z`) terhadap `BuildConfig.VERSION_NAME` (`app/build.gradle.kts`, saat ini `0.1.5`), dan menampilkan `body` (changelog) rilis di dalam dialog in-app update.
+1. **Broken Job Dependency Graph pada `.github/workflows/release.yml`:**
+   - Job `publish-release` mendeklarasikan `needs: verify-and-build`, padahal hanya terdapat job `prepare` dan `release`. GitHub Actions langsung menolak workflow ini sebagai konfigurasi tidak valid.
+   - Kondisi `if: startsWith(github.ref, 'refs/tags/v')` pada `publish-release` memblokir publikasi rilis saat dipicu oleh **merge PR ke `main`/`master`** maupun **`workflow_dispatch`**.
+   - `publish-release` merujuk `needs.prepare.outputs.*` tanpa menyertakan `prepare` di `needs`, serta merujuk `body_path: release-notes.md` padahal `release-notes.md` tidak di-upload oleh `actions/upload-artifact@v4`.
+2. **Insufficient Permissions pada Job `release` (`.github/workflows/release.yml`):**
+   - Job `release` meng-override `permissions` menjadi `contents: read`, sehingga step `Create and push release tag` (`git push origin "refs/tags/$TAG"`) dan publikasi GitHub Release gagal karena kekurangan hak tulis (`contents: write`).
+3. **Duplikasi Step Static Contract Tests pada Job `release`:**
+   - Job `release` menjalankan `python3 -m unittest discover -s tests -v` dua kali (`Run static contract tests (QA & DevOps)` dan `Run static contract tests`).
+4. **Penumpukan Antrean (*Queued Runs*) pada `.github/workflows/build.yml`:**
+   - `.github/workflows/build.yml` belum memiliki blok `concurrency`, sehingga push atau update PR beruntun menumpuk run lama di antrean runner.
+5. **Celah Validasi Static Contract Tests:**
+   - `tests/test_devops_contracts.py` dan `tests/test_qa_contracts.py` belum memvalidasi graf `needs` antar job di seluruh `.github/workflows/*.yml`, sehingga referensi job invalid (`needs: verify-and-build`) lolos dari pengujian lokal.
 
-**Tujuan:** Menghadirkan pipeline GitHub Actions release yang andal, aman, dan otomatis sehingga:
-1. Push tag SemVer (`v*`) memicu build Release APK, perhitungan SHA-256, pembuatan changelog lengkap, dan publikasi GitHub Release.
-2. **Merge Pull Request** ke branch utama (`main`/`master`) secara otomatis memicu proses rilis APK lengkap dengan penentuan tag SemVer deterministik dan changelog terstruktur.
+**Tujuan:** Memperbaiki seluruh error dan antrean pada `.github/workflows/release.yml` dan `.github/workflows/build.yml`, serta memperkuat static contract tests agar cacat graf `needs`, permissions, concurrency, dan duplikasi step terdeteksi otomatis sejak tahap pengujian lokal maupun CI, **tanpa mengubah kode aplikasi Android**.
 
 ---
 
 ## 2. Scope & Non-Goals
 
 ### In-Scope
-1. Pembaruan/penambahan workflow GitHub Actions di `.github/workflows/release.yml` (dan workflow pendukung/reusable bila diperlukan sesuai keputusan Architect).
-2. Konfigurasi kategorisasi release notes di `.github/release.yml` serta mekanisme pembuatan changelog lengkap (mencakup PR/commit sejak tag sebelumnya, kategori perubahan, dan metadata artefak APK + SHA-256).
-3. Mekanisme resolusi versi & auto-tagging SemVer (`vX.Y.Z`) saat PR di-merge agar sinkron dengan `app/build.gradle.kts` dan kompatibel dengan `UpdateChecker.kt`.
-4. Integrasi static contract test suite (Python `unittest`) pada `.github/workflows/build.yml` dan `.github/workflows/release.yml` (mengikuti *episodic memory* `ep-7a939c2e`).
-5. Pembaruan dokumentasi penggunaan & konfigurasi secrets/release di `README.md`.
+1. Perbaikan `.github/workflows/release.yml`:
+   - Menghapus/memperbaiki job `publish-release` yang memakai `needs: verify-and-build` dengan menyatukan `softprops/action-gh-release@v2` (beserta verifikasi checksum SHA-256) ke akhir job `release` (atau opsi 3-job valid dengan `needs: [prepare, release]`, upload `release-notes.md` ke artifact, dan `if: needs.prepare.outputs.should_release == 'true'` sesuai keputusan Architect) agar rilis berjalan konsisten untuk trigger tag `v*`, merge PR ke `main`/`master`, maupun `workflow_dispatch`.
+   - Mengubah `permissions` job `release` menjadi `contents: write` untuk mendukung `Create and push release tag` dan publikasi GitHub Release.
+   - Menghapus duplikasi step `Run static contract tests` pada job `release`.
+2. Pembaruan `.github/workflows/build.yml`:
+   - Menambahkan blok `concurrency` dengan `group: build-${{ github.workflow }}-${{ github.ref }}` dan `cancel-in-progress: true`.
+3. Penguatan Static Contract Test Suite:
+   - Menambahkan validasi graf `needs` antar job untuk **seluruh** file `.github/workflows/*.yml` (keberadaan target job, deteksi self-dependency, deteksi siklus/circular dependency) di `tests/test_devops_contracts.py` dan `tests/test_qa_contracts.py`.
+   - Memastikan kontrak baru (permissions job `release`, tidak ada duplikasi step static tests di job `release`, concurrency di `build.yml` & `release.yml`, kelengkapan publikasi untuk tag/PR-merge/dispatch) teruji dan `python3 -m unittest discover -s tests -v` lulus 100%.
+4. Pembaruan dokumen arsitektur/QA/DevOps handoff terkait perbaikan ini.
 
 ### Non-Goals
-1. Perubahan logika fitur aplikasi Android (`app/src/main/java/**`, UI, WebView, atau `UpdateChecker.kt`).
-2. Publikasi ke Google Play Store atau F-Droid.
-3. Pembuatan/penyimpanan file keystore produksi di dalam repositori (tetap dikelola user melalui GitHub Repository Secrets).
+1. **Tidak ada perubahan kode Android** (`app/src/**`, `app/build.gradle.kts`, `build.gradle.kts`, Gradle wrapper, atau resource Android).
+2. Tidak mengubah logika bisnis versioning/changelog pada `.github/scripts/resolve_release.py` dan `.github/scripts/generate_changelog.py` kecuali jika benar-benar ditemukan bug terkait perbaikan workflow.
+3. Tidak melakukan perubahan infrastruktur eksternal atau eksekusi live `git push` / `gh` di luar batasan sandbox.
 
 ---
 
 ## 3. User Stories & Functional Requirements
 
 ### User Stories
-- **US-01 (Maintainer — Tag Release):** Sebagai maintainer, saya ingin mendorong tag git seperti `v0.2.0` agar GitHub Actions otomatis menjalankan unit test, membangun Release APK + file SHA-256, menyusun changelog lengkap, dan mempublikasikan GitHub Release.
-- **US-02 (Maintainer — PR Merge Release):** Sebagai maintainer, saya ingin setiap Pull Request yang di-merge ke `main`/`master` otomatis memicu build Release APK dan mempublikasikan GitHub Release lengkap dengan changelog tanpa langkah tagging manual yang rawan lupa.
-- **US-03 (End User — In-App Update & Verifikasi):** Sebagai pengguna FeurTok, saya ingin melihat changelog yang jelas dan terstruktur di halaman GitHub Release maupun dialog in-app `UpdateChecker.kt`, serta mengunduh APK beserta checksum SHA-256.
+- **US-01 (Maintainer — Valid Release Pipeline):** Sebagai maintainer, saya ingin `.github/workflows/release.yml` valid tanpa error `needs: verify-and-build` dan mampu mempublikasikan GitHub Release APK + SHA-256 + changelog baik saat push tag `v*`, merge PR ke `main`/`master`, maupun `workflow_dispatch`.
+- **US-02 (Maintainer — Fast CI Queue):** Sebagai maintainer, saya ingin `.github/workflows/build.yml` otomatis membatalkan run lama pada branch/PR yang sama ketika commit baru didorong agar antrean CI tidak menumpuk *queued*.
+- **US-03 (QA & DevOps — Automated Workflow Graph Guard):** Sebagai QA/DevOps, saya ingin static contract tests secara otomatis memvalidasi graf `needs` seluruh `.github/workflows/*.yml` agar referensi job yang salah atau dependensi sirkular langsung gagal di pengujian lokal sebelum masuk ke GitHub Actions.
 
 ### Functional Requirements
-- **FR-01 — Tag-Based Release Trigger:** Workflow harus terpicu oleh `push` tag dengan pola `v*` (mis. `v0.1.6`, `v1.0.0`, `v1.0.0-rc.1`).
-- **FR-02 — Merged Pull Request Release Trigger:** Ketika PR di-merge ke branch utama (`main` atau `master`), workflow otomatis:
-  - Memverifikasi bahwa event berasal dari PR yang benar-benar di-merge (bukan sekadar closed/unmerged).
-  - Menentukan tag SemVer target (`vX.Y.Z`) berdasarkan `versionName` di `app/build.gradle.kts` dan tag git yang sudah ada.
-  - Membuat & mendorong tag rilis secara aman, lalu langsung menjalankan build APK & publikasi GitHub Release dalam alur yang tidak terblokir oleh limitasi `GITHUB_TOKEN` (yang tidak mentrigger workflow sekunder pada tag push).
-- **FR-03 — Manual Dispatch Support:** Mempertahankan `workflow_dispatch` dengan input opsional (mis. custom tag / flag prerelease) untuk kebutuhan rilis darurat atau uji manual.
-- **FR-04 — Complete Structured Changelog:** Setiap rilis harus menghasilkan changelog lengkap yang memuat:
-  - Ringkasan perubahan terstruktur per kategori (menggunakan `.github/release.yml` dan/atau generator changelog dari riwayat commit/PR sejak tag sebelumnya dengan `fetch-depth: 0`).
-  - Daftar commit/PR yang masuk dalam rilis tersebut (beserta referensi PR jika dipicu dari merge PR).
-  - Informasi artefak (nama file `FeurTok-<tag>.apk`, nilai checksum `SHA-256`, dan keterangan status signing).
-- **FR-05 — Build, Test & Artifact Integrity:** Sebelum merilis APK, pipeline wajib menjalankan:
-  1. Static contract tests (Python `unittest`).
-  2. Unit tests Android (`./gradlew testDebugUnitTest --stacktrace`).
-  3. Build Release APK (`./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace`) dengan dukungan optional signing keystore via GitHub Secrets (`FEURTOK_KEYSTORE_BASE64`, `FEURTOK_KEYSTORE_PASS`, `FEURTOK_KEY_ALIAS`, `FEURTOK_KEY_PASS`).
-  4. Pengemasan artefak `FeurTok-<tag>.apk` dan `FeurTok-<tag>.apk.sha256` yang dilampirkan ke GitHub Release.
-- **FR-06 — Concurrency & Security Hardening:**
-  - Menggunakan `permissions` minimal yang eksplisit (`contents: write`, `pull-requests: read`).
-  - Menggunakan `concurrency` group pada pipeline rilis dengan `cancel-in-progress: false` agar dua PR yang di-merge berdekatan tidak saling menimpa tag/rilis.
-  - Tidak mengekspos secrets ke kode PR yang belum di-merge.
+- **FR-01 — Perbaikan Struktur Job & Publikasi di `release.yml`:**
+  - Tidak ada lagi referensi job tak dikenal (`verify-and-build`).
+  - Publikasi GitHub Release (`softprops/action-gh-release@v2`) dieksekusi untuk seluruh trigger valid (`push` tag `v*`, merge PR ke `main`/`master`, dan `workflow_dispatch`) setiap kali `needs.prepare.outputs.should_release == 'true'`, dengan verifikasi checksum `sha256sum -c` sebelum publikasi, lampiran `FeurTok-<tag>.apk` & `FeurTok-<tag>.apk.sha256`, serta `body_path: release-notes.md`.
+- **FR-02 — Perbaikan Permissions & Eliminasi Duplikasi Step di `release.yml`:**
+  - Job `release` memiliki `permissions: contents: write` agar step `Create and push release tag` dan `Publish GitHub Release` memiliki izin tulis yang diperlukan.
+  - Job `release` hanya menjalankan step `python3 -m unittest discover -s tests -v` **tepat satu kali** (duplikasi step dihapus).
+- **FR-03 — Concurrency Control pada `build.yml`:**
+  - Menambahkan blok top-level:
+    ```yaml
+    concurrency:
+      group: build-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    ```
+  - Tetap mempertahankan `permissions: contents: read` pada `build.yml` dan `cancel-in-progress: false` pada `release.yml`.
+- **FR-04 — Validasi Graf `needs` pada Static Contract Tests:**
+  - `tests/test_devops_contracts.py` dan `tests/test_qa_contracts.py` memindai seluruh `.github/workflows/*.yml` secara dinamis.
+  - Memverifikasi bahwa setiap job ID dalam `needs` (baik string tunggal maupun list string) ada di daftar `jobs` workflow tersebut, tidak merujuk dirinya sendiri, dan membentuk Directed Acyclic Graph (DAG) bebas siklus.
+  - Validasi wajib berjalan deterministik menggunakan Python 3 stdlib (dengan PyYAML bila tersedia, serta fallback parser YAML stdlib bila PyYAML tidak terpasang).
 
 ---
 
@@ -71,12 +82,12 @@ Selain itu, aplikasi Android FeurTok memiliki `UpdateChecker.kt` yang memeriksa 
 
 | ID | Kriteria Penerimaan (Objektif & Terukur) | Metode Verifikasi |
 |---|---|---|
-| **AC-01** | `.github/workflows/release.yml` valid secara sintaks YAML dan memiliki trigger `push.tags: ['v*']`, mekanisme trigger saat PR di-merge ke `main`/`master`, serta `workflow_dispatch`. | Static contract test (PyYAML/parser) |
-| **AC-02** | Checkout pada workflow rilis menggunakan `fetch-depth: 0` (full history & tags) agar deteksi tag sebelumnya dan generasi changelog berbasis git log akurat. | Static contract test |
-| **AC-03** | Konfigurasi `.github/release.yml` tersedia dengan kategori perubahan yang jelas (mis. Features, Bug Fixes, CI/Maintenance, Other Changes) dan workflow menghasilkan body changelog lengkap (termasuk daftar perubahan + informasi checksum SHA-256). | Static contract test + simulasi script changelog |
-| **AC-04** | Logika penentuan tag pada PR merge selalu menghasilkan format SemVer `v<major>.<minor>.<patch>` yang valid menurut `UpdateChecker.kt`, serta mengotomatisasi kenaikan patch jika tag `v<versionName>` sudah ada di git. | Unit/contract test pada logika resolusi versi |
-| **AC-05** | Pipeline menjalankan static contract tests dan `./gradlew testDebugUnitTest` sebelum `./gradlew assembleRelease`, menghasilkan `FeurTok-<tag>.apk` dan `FeurTok-<tag>.apk.sha256`, serta melampirkannya pada publikasi GitHub Release. | Static contract test |
-| **AC-06** | `permissions` eksplisit (`contents: write`) dan `concurrency` (`cancel-in-progress: false`) terkonfigurasi; `README.md` terdokumentasi dengan alur rilis tag, PR merge, dan daftar secrets opsional. | Static contract test + review dokumen |
+| **AC-01** | `.github/workflows/release.yml` valid secara YAML, tidak memuat `verify-and-build` maupun guard `startsWith(github.ref, 'refs/tags/v')` yang memblokir PR merge/dispatch, dan seluruh job memiliki graf `needs` yang valid (`prepare` -> `release`, atau `prepare` + `release` -> `publish-release` dengan `if: needs.prepare.outputs.should_release == 'true'` dan artifact `release-notes.md`). | Static contract test (`test_devops_contracts.py` & `test_qa_contracts.py`) |
+| **AC-02** | Job `release` pada `.github/workflows/release.yml` mendeklarasikan `permissions` dengan `contents: write` (bukan `contents: read`), sehingga step `Create and push release tag` dan `softprops/action-gh-release@v2` memiliki hak akses yang sesuai. | Static contract test |
+| **AC-03** | Step `python3 -m unittest discover -s tests -v` muncul tepat **1 kali** di dalam job `release` (duplikasi dihapus), dan urutan eksekusi tetap: static contract tests -> `./gradlew testDebugUnitTest` -> decode keystore -> `./gradlew assembleRelease` -> sha256 -> `generate_changelog.py` -> create/push tag -> verify sha256 -> `softprops/action-gh-release@v2`. | Static contract test |
+| **AC-04** | `.github/workflows/build.yml` memiliki blok `concurrency` dengan `group: build-${{ github.workflow }}-${{ github.ref }}` dan `cancel-in-progress: true`, sementara `release.yml` tetap mempertahankan `cancel-in-progress: false`. | Static contract test |
+| **AC-05** | Baik `tests/test_devops_contracts.py` maupun `tests/test_qa_contracts.py` memiliki pengujian validasi graf `needs` untuk **semua** file `.github/workflows/*.yml` (termasuk pengujian negatif terhadap referensi job tak ada dan siklus dependensi), dan `python3 -m unittest discover -s tests -v` lulus 100% (0 failures, 0 errors). | Eksekusi `python3 -m unittest discover -s tests -v` |
+| **AC-06** | Tidak ada satu pun file di bawah direktori `app/` atau konfigurasi Gradle yang diubah (`git status` / diff hanya menyentuh `.github/workflows/*`, `tests/*`, dan dokumen proyek). | Review diff / verifikasi QA |
 
 ---
 
@@ -84,59 +95,57 @@ Selain itu, aplikasi Android FeurTok memiliki `UpdateChecker.kt` yang memeriksa 
 
 | ID | Skenario Negatif / Edge Case | Perilaku yang Diharapkan (Terukur) |
 |---|---|---|
-| **EC-01** | **PR Ditutup Tanpa Di-Merge (`merged == false`)** | Workflow rilis TIDAK menjalankan pembuatan tag, build release APK, maupun publikasi GitHub Release (diblokir oleh guard kondisi yang eksplisit). |
-| **EC-02** | **Duplicate Tag saat PR Di-Merge** (`versionName` di `app/build.gradle.kts` sudah memiliki tag `v0.1.5` di git) | Alih-alih gagal dengan error `tag already exists`, resolver otomatis menghitung tag patch berikutnya (`v0.1.6` atau lebih tinggi dari tag SemVer terbaru) sehingga rilis tetap sukses dan terdeteksi lebih baru oleh `UpdateChecker.kt`. |
-| **EC-03** | **Rilis Pertama (Belum Ada Tag Sebelumnya di Repo)** | Generator changelog menangani kondisi tanpa previous tag dengan aman (tidak gagal pada `git describe` / `git rev-list`), dan tetap menghasilkan daftar commit/PR yang valid. |
-| **EC-04** | **Keystore Secrets Tidak Diisi** (`FEURTOK_KEYSTORE_BASE64` kosong) | Step decode keystore dilewati tanpa error; Gradle tetap membangun APK menggunakan fallback debug signing (sesuai `app/build.gradle.kts`), dan catatan rilis tetap terbentuk tanpa membocorkan nilai secret. |
-| **EC-05** | **Pencegahan Double-Release / Infinite Loop & Keamanan Fork PR** | Push tag otomatis oleh workflow tidak memicu rilis ganda/loop tak berujung; event trigger tidak mengeksekusi kode untrusted dari PR yang belum di-merge dengan akses secrets; dan workflow tetap memperhatikan perilaku token pada PR dari fork vs same-repo. |
+| **EC-01** | **Dangling / Unknown `needs` Reference** (mis. job mendefinisikan `needs: verify-and-build` atau `needs: [prepare, nonexistent]`) | Helper/validator graf `needs` di contract test mendeteksi referensi tak dikenal dan melaporkan error secara eksplisit (dibuktikan dengan unit test negatif pada fungsi validator). |
+| **EC-02** | **Circular atau Self Dependency pada `needs`** (mis. `a -> b -> a` atau `release -> release`) | Validator graf `needs` mendeteksi siklus/self-loop melalui traversal DAG (mis. DFS/Kahn's algorithm) dan menggagalkan validasi. |
+| **EC-03** | **Trigger Non-Tag (`push` merge PR ke `main`/`master` & `workflow_dispatch`) vs Skip (`should_release == 'false'`)** | Publikasi GitHub Release TIDAK dibatasi oleh `startsWith(github.ref, 'refs/tags/v')`; jalan saat `needs.prepare.outputs.should_release == 'true'` untuk semua trigger valid, dan dilewati sepenuhnya bila `should_release != 'true'` (mis. direct push non-PR atau PR belum di-merge). |
+| **EC-04** | **Permissions Mismatch & Least-Privilege Guard** | Job `release` wajib `contents: write` untuk push tag & publish release; `build.yml` tetap `contents: read` (tidak boleh eskalasi ke `write`); tidak ada `pull_request_target` di seluruh workflow. |
+| **EC-05** | **Concurrency Misconfiguration** | `build.yml` wajib `cancel-in-progress: true` dengan group berbasis `github.workflow` dan `github.ref` agar PR/branch berbeda tidak saling membatalkan; `release.yml` wajib `cancel-in-progress: false` agar rilis tidak terpotong di tengah jalan. |
+| **EC-06** | **Duplikasi Step & Lingkungan Tanpa PyYAML** | Static contract test gagal jika job `release` memiliki >1 step `unittest discover -s tests`, dan parser graf `needs` tetap berfungsi akurat menggunakan Python 3 stdlib murni meskipun `PyYAML` tidak terpasang di runner/sandbox. |
 
 ---
 
 ## 6. Risiko, Batasan Lingkungan & Mitigasi
 
-1. **Batasan Sandbox Eksekusi Lokal (Android SDK/Gradle & GitHub Remote):**
-   - *Risiko:* Lingkungan sandbox tidak menyediakan Android SDK/Gradle runtime untuk menjalankan `./gradlew assembleRelease` secara lokal, serta memblokir remote `git push` dan eksekusi live GitHub Actions / CLI `gh`.
-   - *Mitigasi:* Mengadopsi pola teruji (*episodic memory* `ep-7a939c2e`) berupa **Static Contract Test Suite (Python `unittest`)** di direktori `tests/` yang memvalidasi struktur YAML workflow, logika shell/script versioning & changelog (termasuk simulasi skenario EC-01..EC-05), serta keamanan konfigurasi. Handoff manual ke user akan mencantumkan langkah eksplisit untuk `git push`, uji PR merge, dan verifikasi tab **GitHub Actions** di repositori remote.
-2. **Limitasi `GITHUB_TOKEN` pada Chained Tag Push:**
-   - *Risiko:* Di GitHub Actions, tag yang dibuat dan di-push menggunakan `GITHUB_TOKEN` tidak akan mentrigger workflow lain yang mendengarkan `on: push: tags`.
-   - *Mitigasi:* Architect merancang alur terpadu (mis. reusable workflow `workflow_call` atau job berantai dalam `release.yml`) sehingga setelah tag dibuat pada PR merge, job build & publish release langsung dieksekusi dalam run yang sama.
-3. **Akses Secrets & Write Token pada Merged Fork PR:**
-   - *Risiko:* Event `pull_request: types: [closed]` pada PR dari fork tidak memiliki `contents: write` maupun akses secrets (`FEURTOK_KEYSTORE_BASE64`).
-   - *Mitigasi:* Architect mengevaluasi dan memilih mekanisme trigger yang aman dan konsisten (mis. `push` ke `main`/`master` dengan deteksi commit merge PR, atau `pull_request: [closed]` + dokumentasi eksplisit batasan fork PR) tanpa mengorbankan keamanan secrets.
-4. **Kompatibilitas SemVer dengan `UpdateChecker.kt`:**
-   - *Risiko:* Format tag non-SemVer (mis. `release-2026-12-31`) menyebabkan `UpdateChecker.parseSemver()` gagal membandingkan versi dengan `BuildConfig.VERSION_NAME`.
-   - *Mitigasi:* Semua tag otomatis wajib mengikuti pola `v<major>.<minor>.<patch>` dan diverifikasi oleh contract test.
+1. **Batasan Sandbox Eksekusi Lokal (Tanpa Android SDK/Gradle & Tanpa Live GitHub Actions / Remote Push):**
+   - *Risiko:* Lingkungan sandbox tidak menyediakan Android SDK/Gradle untuk menjalankan `./gradlew`, serta memblokir remote `git push` dan CLI `gh` (sesuai pelajaran `proj-44a26f0f` & `ep-926a2295`), sehingga validasi live di server GitHub Actions tidak dapat dieksekusi langsung dari sandbox.
+   - *Mitigasi:* Menggunakan **Static Contract Test Suite (Python 3 stdlib `unittest`)** yang memvalidasi sintaks YAML, graf `needs` (DAG), permissions, concurrency, urutan step, dan skenario negatif `EC-01..EC-06`. Pada tahap akhir, DevOps menyertakan panduan handoff manual eksplisit (`docs/devops/DEPLOYMENT_LOG.md`) bagi user untuk menjalankan `git push`, membuka/merge PR atau `workflow_dispatch`, dan memverifikasi status hijau di tab **GitHub Actions**.
+2. **Perbedaan Format `needs` di GitHub Actions YAML:**
+   - *Risiko:* Atribut `needs` dapat ditulis sebagai string tunggal (`needs: prepare`), inline list (`needs: [prepare, release]`), atau multiline YAML list. Parser regex sederhana rentan melewatkan format tertentu.
+   - *Mitigasi:* Architect menentukan spesifikasi parser graf `needs` yang mendukung ketiga bentuk tersebut (via PyYAML bila tersedia + fallback parser struktural berbasis indentasi Python 3 stdlib yang diuji unit test).
+3. **Regresi Kontrak Eksisting (`AC-01..AC-06` & `EC-01..EC-05` sebelumnya):**
+   - *Risiko:* Perubahan struktur `release.yml` bisa mematahkan test eksisting di `tests/test_devops_contracts.py` atau `tests/test_qa_contracts.py` (mis. urutan index step atau ekspektasi jumlah job).
+   - *Mitigasi:* Menjalankan penuh `python3 -m unittest discover -s tests -v` dan menyinkronkan kontrak lama + kontrak baru tanpa mengurangi cakupan keamanan atau fungsionalitas sebelumnya.
 
 ---
 
 ## 7. Komposisi Tim (`team_plan`)
 
-Karena scope proyek ini murni **CI/CD & GitHub Actions Release Automation** (tanpa perubahan UI/UX, backend server, frontend web, data pipeline, maupun kode fitur aplikasi Android), komposisi tim ditetapkan secara ramping dan fokus:
+Sesuai brief dan prinsip *right-sizing* untuk proyek CI/CD murni tanpa perubahan kode Android:
 
 | Role | Jumlah | Fokus Tugas |
 |---|---:|---|
-| `architect` | 1 | Merancang arsitektur workflow (`ARCHITECTURE.md`), strategi trigger PR-merge vs tag `v*`, resolusi versi/tag SemVer, desain generator changelog & `.github/release.yml`, serta kontrak pengujian statis. |
-| `devops` | 1 | Mengimplementasikan `.github/workflows/release.yml`, `.github/release.yml`, script pendukung versioning/changelog, update `.github/workflows/build.yml` & `README.md`, serta static contract tests DevOps. |
-| `qa-tester` | 1 | Menulis & menjalankan static contract tests (`tests/`) untuk seluruh AC-01..AC-06 dan EC-01..EC-05, memverifikasi hasil simulasi changelog/versioning, dan menerbitkan QA Report. |
-| `ui-ux` | 0 | Tidak diperlukan (tidak ada perubahan antarmuka). |
-| `backend` | 0 | Tidak diperlukan (tidak ada backend API). |
-| `frontend` | 0 | Tidak diperlukan (tidak ada web frontend). |
-| `data-engineer` | 0 | Tidak diperlukan (tidak ada pipeline data). |
-| `mobile` | 0 | Tidak diperlukan (tidak ada modifikasi kode Kotlin/Android app). |
+| `architect` | 1 | Memperbarui `ARCHITECTURE.md` dengan keputusan desain penyatuan `softprops/action-gh-release@v2` ke akhir job `release` (2-job `prepare` -> `release`), spesifikasi `permissions` & `concurrency`, serta desain validator graf `needs` DAG untuk semua `.github/workflows/*.yml`. |
+| `devops` | 1 | Memperbaiki `.github/workflows/release.yml` dan `.github/workflows/build.yml`, menambahkan validasi graf `needs` & kontrak baru di `tests/test_devops_contracts.py`, menjalankan verifikasi `unittest`, dan memperbarui `docs/devops/DEPLOYMENT_LOG.md` untuk handoff manual. |
+| `qa-tester` | 1 | Menambahkan validasi graf `needs` (termasuk negative tests EC-01..EC-06) di `tests/test_qa_contracts.py`, memverifikasi tidak ada perubahan pada kode Android, memastikan `python3 -m unittest discover -s tests -v` 100% PASS, dan memperbarui `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md`. |
+| `ui-ux` | 0 | Tidak diperlukan (tidak ada perubahan UI/UX). |
+| `backend` | 0 | Tidak diperlukan (tidak ada perubahan backend). |
+| `frontend` | 0 | Tidak diperlukan (tidak ada perubahan frontend). |
+| `data-engineer` | 0 | Tidak diperlukan (tidak ada perubahan data pipeline). |
+| `mobile` | 0 | Tidak diperlukan (dilarang mengubah kode Android). |
 
 ---
 
 ## 8. Backlog Teknis Terurut (Bebas Dependensi Sirkular)
 
-1. **TASK-01 — Arsitektur Release Workflow & Kontrak (`architect`)**  
-   - *Depends on:* None  
-   - *Deliverable:* `ARCHITECTURE.md` berisi diagram alur trigger (Tag `v*`, PR Merge, `workflow_dispatch`), keputusan penanganan `GITHUB_TOKEN` & fork PR, spesifikasi algoritma resolusi versi SemVer, format changelog, dan daftar kontrak QA.
-2. **TASK-02 — Implementasi Workflow, Changelog Config & Dokumentasi (`devops`)**  
-   - *Depends on:* TASK-01  
-   - *Deliverable:* `.github/workflows/release.yml`, `.github/release.yml`, script helper (jika ditentukan di arsitektur), pembaruan `.github/workflows/build.yml` (step static contract test), pembaruan `README.md`, dan `tests/test_devops_contracts.py`.
-3. **TASK-03 — Verifikasi QA & Static Contract Testing (`qa-tester`)**  
-   - *Depends on:* TASK-02  
-   - *Deliverable:* `tests/test_qa_contracts.py` yang menguji seluruh AC-01..AC-06 & EC-01..EC-05, eksekusi `python3 -m unittest discover -s tests -v` (100% PASS), serta `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md`.
-4. **TASK-04 — Validasi Kesiapan Release & Handoff Manual (`devops`)**  
-   - *Depends on:* TASK-03  
-   - *Deliverable:* `docs/devops/DEPLOYMENT_LOG.md` berisi hasil verifikasi akhir dan panduan handoff manual untuk push ke GitHub, konfigurasi Secrets opsional, serta pengujian tag & PR merge di repositori remote.
+1. **TASK-01 — Desain Perbaikan Workflow & Spesifikasi Validator Graf `needs` (`architect`)**
+   - *Depends on:* None
+   - *Deliverable:* Pembaruan `ARCHITECTURE.md` (keputusan arsitektur job `release` + publish terpadu, `permissions: contents: write`, `concurrency` pada `build.yml`, serta kontrak algoritma validasi DAG `needs` untuk semua `.github/workflows/*.yml`).
+2. **TASK-02 — Perbaikan `.github/workflows/release.yml`, `build.yml` & DevOps Contract Tests (`devops`)**
+   - *Depends on:* TASK-01
+   - *Deliverable:* `.github/workflows/release.yml` (hapus `publish-release` bermasalah, satukan verifikasi SHA-256 + `softprops/action-gh-release@v2` ke akhir job `release`, ubah `permissions` job `release` ke `contents: write`, hapus duplikasi step static contract tests), `.github/workflows/build.yml` (tambah `concurrency` dengan `cancel-in-progress: true`), serta update `tests/test_devops_contracts.py` (validasi graf `needs` semua workflow + kontrak baru).
+3. **TASK-03 — QA Static Contract Tests & Verifikasi 100% Pass (`qa-tester`)**
+   - *Depends on:* TASK-02
+   - *Deliverable:* Pembaruan `tests/test_qa_contracts.py` (validasi graf `needs` semua `.github/workflows/*.yml`, negative tests EC-01..EC-06, verifikasi zero Android changes), eksekusi `python3 -m unittest discover -s tests -v` lulus 100%, serta pembaruan `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md`.
+4. **TASK-04 — Validasi Kesiapan Release & Handoff Manual (`devops`)**
+   - *Depends on:* TASK-03
+   - *Deliverable:* Pembaruan `docs/devops/DEPLOYMENT_LOG.md` berisi ringkasan hasil verifikasi test dan instruksi handoff manual untuk `git push` ke remote & verifikasi GitHub Actions.
