@@ -8,13 +8,115 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
-BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+RELEASE_WORKFLOW = WORKFLOWS_DIR / "release.yml"
+BUILD_WORKFLOW = WORKFLOWS_DIR / "build.yml"
 RELEASE_NOTES_CONFIG = ROOT / ".github" / "release.yml"
 README_FILE = ROOT / "README.md"
 GRADLE_FILE = ROOT / "app" / "build.gradle.kts"
 RESOLVE_SCRIPT = ROOT / ".github" / "scripts" / "resolve_release.py"
 CHANGELOG_SCRIPT = ROOT / ".github" / "scripts" / "generate_changelog.py"
+
+
+def _parse_workflow_jobs_and_needs(yml_text: str) -> dict[str, dict[str, object]]:
+    """Extract job IDs, their `needs` list, and raw job text (PyYAML or stdlib fallback)."""
+    lines = yml_text.splitlines()
+    raw_blocks: dict[str, str] = {}
+    in_jobs = False
+    job_indent: int | None = None
+    current_job: str | None = None
+    current_lines: list[str] = []
+
+    def _flush() -> None:
+        if current_job is not None:
+            raw_blocks[current_job] = "\n".join(current_lines)
+
+    for line in lines:
+        stripped = line.strip()
+        if not in_jobs:
+            if re.match(r"^jobs:\s*(#.*)?$", line):
+                in_jobs = True
+            continue
+        if stripped and not stripped.startswith("#"):
+            indent = len(line) - len(line.lstrip(" "))
+            if indent == 0:
+                _flush()
+                current_job = None
+                break
+            if job_indent is None:
+                job_indent = indent
+            if indent == job_indent:
+                m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_-]*):\s*(#.*)?$", line)
+                if m:
+                    _flush()
+                    current_job = m.group(1)
+                    current_lines = [line]
+                    continue
+        if current_job is not None:
+            current_lines.append(line)
+    _flush()
+
+    try:
+        import yaml  # type: ignore
+
+        parsed = yaml.safe_load(yml_text) or {}
+        jobs_dict = parsed.get("jobs") or {}
+        result: dict[str, dict[str, object]] = {}
+        for job_id, job_def in jobs_dict.items():
+            raw_needs = (job_def or {}).get("needs")
+            if raw_needs is None:
+                needs_list: list[str] = []
+            elif isinstance(raw_needs, str):
+                needs_list = [raw_needs]
+            elif isinstance(raw_needs, list):
+                needs_list = [str(item) for item in raw_needs]
+            else:
+                raise AssertionError(f"Unsupported needs type for job {job_id}: {raw_needs!r}")
+            result[str(job_id)] = {
+                "needs": needs_list,
+                "raw": raw_blocks.get(str(job_id), ""),
+                "parsed": job_def or {},
+            }
+        return result
+    except ImportError:
+        result = {}
+        for job_id, block in raw_blocks.items():
+            needs_list = []
+            block_lines = block.splitlines()
+            idx = 0
+            while idx < len(block_lines):
+                bl = block_lines[idx]
+                m_inline = re.match(r"^(\s+)needs:\s*(.+?)\s*(#.*)?$", bl)
+                m_block = re.match(r"^(\s+)needs:\s*(#.*)?$", bl)
+                if m_inline:
+                    val = m_inline.group(2).strip()
+                    if val.startswith("[") and val.endswith("]"):
+                        inner = val[1:-1].strip()
+                        if inner:
+                            needs_list.extend(
+                                item.strip().strip("'\"") for item in inner.split(",") if item.strip()
+                            )
+                    else:
+                        needs_list.append(val.strip("'\""))
+                elif m_block:
+                    base_indent = len(m_block.group(1))
+                    idx += 1
+                    while idx < len(block_lines):
+                        sub = block_lines[idx]
+                        if not sub.strip() or sub.strip().startswith("#"):
+                            idx += 1
+                            continue
+                        sub_indent = len(sub) - len(sub.lstrip(" "))
+                        if sub_indent <= base_indent:
+                            idx -= 1
+                            break
+                        m_item = re.match(r"^\s*-\s*([^\s#]+)", sub)
+                        if m_item:
+                            needs_list.append(m_item.group(1).strip("'\""))
+                        idx += 1
+                idx += 1
+            result[job_id] = {"needs": needs_list, "raw": block, "parsed": None}
+        return result
 
 
 def _load_module(name: str, path: Path):
@@ -201,6 +303,109 @@ class TestDevOpsReleaseContracts(unittest.TestCase):
             ],
         )
         self.assertFalse(already_tagged["should_release"])
+
+    def test_workflow_needs_graph_valid_dag_for_all_workflows(self) -> None:
+        workflow_files = sorted(
+            list(WORKFLOWS_DIR.glob("*.yml")) + list(WORKFLOWS_DIR.glob("*.yaml"))
+        )
+        self.assertTrue(workflow_files, "Expected at least one GitHub Actions workflow file")
+
+        for wf_path in workflow_files:
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertNotIn("\t", text, f"{wf_path.name} must not contain tab indentation")
+            jobs = _parse_workflow_jobs_and_needs(text)
+            self.assertGreaterEqual(
+                len(jobs), 1, f"{wf_path.name} must define at least one job"
+            )
+
+            for job_id, info in jobs.items():
+                deps = list(info["needs"])  # type: ignore[arg-type]
+                for dep in deps:
+                    self.assertIn(
+                        dep,
+                        jobs,
+                        f"{wf_path.name}: job '{job_id}' depends on undefined job '{dep}'",
+                    )
+                    self.assertNotEqual(
+                        dep,
+                        job_id,
+                        f"{wf_path.name}: job '{job_id}' cannot depend on itself",
+                    )
+
+                raw_block = str(info["raw"])
+                for ref_job in set(re.findall(r"\bneeds\.([A-Za-z_][A-Za-z0-9_-]*)\.", raw_block)):
+                    self.assertIn(
+                        ref_job,
+                        deps,
+                        f"{wf_path.name}: job '{job_id}' references needs.{ref_job}.* without declaring '{ref_job}' in needs",
+                    )
+
+            state: dict[str, int] = {}
+
+            def _dfs(node: str) -> None:
+                state[node] = 1
+                for dep in jobs[node]["needs"]:  # type: ignore[union-attr]
+                    dep_state = state.get(dep, 0)
+                    self.assertNotEqual(
+                        dep_state,
+                        1,
+                        f"{wf_path.name}: circular needs dependency involving '{node}' -> '{dep}'",
+                    )
+                    if dep_state == 0:
+                        _dfs(dep)
+                state[node] = 2
+
+            for job_id in jobs:
+                if state.get(job_id, 0) == 0:
+                    _dfs(job_id)
+
+    def test_release_workflow_2_job_structure_permissions_and_no_duplicate_static_tests(self) -> None:
+        jobs = _parse_workflow_jobs_and_needs(self.release_yml)
+        self.assertEqual(set(jobs.keys()), {"prepare", "release"})
+        self.assertNotIn("verify-and-build", self.release_yml)
+        self.assertNotIn("publish-release", self.release_yml)
+        self.assertEqual(jobs["prepare"]["needs"], [])
+        self.assertEqual(jobs["release"]["needs"], ["prepare"])
+
+        prepare_raw = str(jobs["prepare"]["raw"])
+        release_raw = str(jobs["release"]["raw"])
+
+        self.assertEqual(
+            self.release_yml.count("python3 -m unittest discover -s tests -v"),
+            1,
+            "Static contract tests must run once in prepare, not duplicated in release",
+        )
+        self.assertIn("python3 -m unittest discover -s tests -v", prepare_raw)
+        self.assertNotIn("python3 -m unittest discover -s tests -v", release_raw)
+
+        self.assertIn("needs.prepare.outputs.should_release == 'true'", release_raw)
+        self.assertIn("contents: write", release_raw)
+        self.assertIn("softprops/action-gh-release@v2", release_raw)
+        self.assertIn("sha256sum -c", release_raw)
+
+        parsed_release = jobs["release"]["parsed"]
+        if isinstance(parsed_release, dict):
+            self.assertEqual(
+                (parsed_release.get("permissions") or {}).get("contents"),
+                "write",
+            )
+
+    def test_build_workflow_has_cancel_in_progress_concurrency(self) -> None:
+        self.assertIn("concurrency:", self.build_yml)
+        self.assertIn("group: build-${{ github.workflow }}-${{ github.ref }}", self.build_yml)
+        self.assertIn("cancel-in-progress: true", self.build_yml)
+        try:
+            import yaml  # type: ignore
+
+            parsed = yaml.safe_load(self.build_yml)
+            conc = parsed.get("concurrency") or {}
+            self.assertEqual(
+                conc.get("group"),
+                "build-${{ github.workflow }}-${{ github.ref }}",
+            )
+            self.assertIs(conc.get("cancel-in-progress"), True)
+        except ImportError:
+            pass
 
 
 if __name__ == "__main__":

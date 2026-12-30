@@ -1,6 +1,6 @@
-# Deployment & Release Readiness Log — FeurTok GitHub Actions Release Workflow
+# Deployment & Release Readiness Log — FeurTok GitHub Actions Workflow Fix
 
-**Proyek:** FeurTok (`proj-3afe50ff`)  
+**Proyek:** FeurTok (`proj-3a54c8a8`)  
 **Tahap:** `DEPLOY_PROD` (Post-Gate #2 Verification & Handoff)  
 **Role:** DevOps / SRE Engineer  
 **Tanggal:** 2026-12-31  
@@ -9,21 +9,18 @@
 
 ---
 
-## 1. Ringkasan Artefak Release Pipeline
+## 1. Ringkasan Perubahan & Artefak CI/CD
 
-Seluruh artefak CI/CD, script helper, dokumentasi, dan contract tests telah disiapkan sesuai [PRD.md](../../PRD.md) dan [ARCHITECTURE.md](../../ARCHITECTURE.md):
+Perbaikan error graf `needs` pada workflow rilis, pencegahan antrean *queued* pada workflow build, dan penguatan static contract tests telah selesai serta lolos verifikasi QA tanpa mengubah kode Android (`app/**`):
 
-| Artefak | Peran |
+| Artefak | Perubahan / Peran |
 |---|---|
-| `.github/workflows/release.yml` | Pipeline rilis 2-job (`prepare` → `release`) untuk trigger `push` tag `v*`, merge PR ke `main`/`master`, dan `workflow_dispatch`. |
-| `.github/workflows/build.yml` | Pipeline CI utama yang menjalankan static contract tests sebelum `./gradlew testDebugUnitTest` dan `assembleDebug`. |
-| `.github/release.yml` | Konfigurasi kategorisasi GitHub Release Notes (`Features`, `Bug Fixes`, `CI/CD & Maintenance`, `Documentation`, `Other Changes`) & eksklusi bot/label. |
-| `.github/scripts/resolve_release.py` | Resolver deterministik (Python 3 stdlib) untuk verifikasi merged PR, SemVer `vX.Y.Z` (kompatibel `UpdateChecker.kt`), auto-bump patch saat duplicate tag, dan guard anti-double-release. |
-| `.github/scripts/generate_changelog.py` | Generator Markdown changelog terstruktur (PR highlight dalam 400 karakter pertama, kategorisasi commit, metadata APK + SHA-256 + status signing, dan tautan compare). |
-| `tests/test_devops_contracts.py` | 11 static contract tests DevOps (`AC-01..AC-06`, `EC-01..EC-05`). |
-| `tests/test_qa_contracts.py` | 14 static contract tests QA (`AC-01..AC-06`, `EC-01..EC-05`, kompatibilitas `UpdateChecker.kt`). |
+| `.github/workflows/release.yml` | Menghapus job yatim `publish-release` (`needs: verify-and-build`), menyatukan `softprops/action-gh-release@v2` ke akhir job `release` (berjalan untuk tag `v*`, merge PR ke `main`/`master`, dan `workflow_dispatch`), mengubah `permissions` job `release` menjadi `contents: write` (dan `prepare` least-privilege `contents: read`, `pull-requests: read`), menambahkan `sha256sum -c` sebelum publikasi, menyertakan `release-notes.md` dalam upload artifact staging, serta menghapus duplikasi step `Run static contract tests` di job `release` (tetap berjalan sebagai gate tunggal di job `prepare`). |
+| `.github/workflows/build.yml` | Menambahkan blok `concurrency` (`group: build-${{ github.workflow }}-${{ github.ref }}`, `cancel-in-progress: true`) agar run lama dibatalkan otomatis dan tidak menumpuk *queued*. |
+| `tests/test_devops_contracts.py` | 14 static contract tests DevOps termasuk validasi graf `needs` antar job (DAG, anti-dangling job, anti-siklus, dan validasi ekspresi `needs.<job>.outputs`) untuk seluruh `.github/workflows/*.yml`, verifikasi 2-job `release.yml` + `contents: write` + bebas duplikasi static test, serta verifikasi `concurrency` pada `build.yml`. |
+| `tests/test_qa_contracts.py` | 25 static contract tests QA (14 regresi v1.0 + 11 kontrak v2.0 `AC-01..AC-06` & negative tests `EC-01..EC-06` termasuk validator DAG `needs` dan paritas parser PyYAML/stdlib). |
 | `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md` | Laporan verifikasi QA (`0 Critical`, `0 Major`, `0 Minor`, status `APPROVED`). |
-| `README.md` | Dokumentasi alur rilis tag, merge PR, `workflow_dispatch`, dan daftar optional signing secrets. |
+| `.github/release.yml`, `.github/scripts/resolve_release.py`, `.github/scripts/generate_changelog.py` | Konfigurasi release notes dan helper Python 3 stdlib tetap utuh dan tervalidasi regresi 100%. |
 
 ---
 
@@ -33,11 +30,12 @@ Seluruh artefak CI/CD, script helper, dokumentasi, dan contract tests telah disi
 
 | Langkah | Perintah / Bukti | Status | Hasil Aktual |
 |---|---|---|---|
-| Static Contract Test Suite (DevOps + QA) | `python3 -m unittest discover -s tests -v` | `EXECUTED` (`exit=0`, `288ms`) | **25/25 PASS** (11 DevOps + 14 QA), mencakup seluruh `AC-01..AC-06` dan `EC-01..EC-05`. |
+| Perbaikan `.github/workflows/release.yml` | Edit file & audit YAML | `EXECUTED` | 2-job bersih (`prepare` → `release`), `permissions: contents: write` di `release`, `softprops/action-gh-release@v2` terintegrasi di akhir `release`, 0 duplikasi `Run static contract tests`. |
+| Perbaikan `.github/workflows/build.yml` | Edit file & audit YAML | `EXECUTED` | `concurrency` (`group: build-${{ github.workflow }}-${{ github.ref }}`, `cancel-in-progress: true`) aktif. |
+| Static Contract Test Suite (DevOps + QA) | `python3 -m unittest discover -s tests -v` | `EXECUTED` (`exit=0`, `421ms`) | **39/39 PASS** (14 DevOps + 25 QA), mencakup validasi graf DAG `needs` semua `.github/workflows/*.yml`, negative tests `EC-01..EC-06`, dan regresi v1.0. |
+| QA Sign-Off | `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md` | `EXECUTED` | `APPROVED` (`0 Critical`, `0 Major`, `0 Minor`). |
 | Human Approval Gate #2 | Persetujuan transisi ke `DEPLOY_PROD` | `EXECUTED` | Disetujui; siap diteruskan ke GitFlow otomatis (`orchestrator/gitflow.py`) dan aktivasi GitHub Actions di repositori remote. |
-| Audit Keamanan & Concurrency Workflow | Inspeksi `.github/workflows/release.yml` & `.github/workflows/build.yml` | `EXECUTED` | `permissions` eksplisit (`contents: write`, `pull-requests: read`), `concurrency` (`group: release-feurtok`, `cancel-in-progress: false`), tanpa `pull_request_target`, tanpa PAT loop, dan guard keystore opsional tanpa mencetak nilai secret. |
-| Verifikasi Kompatibilitas `UpdateChecker.kt` | Simulasi di `tests/test_qa_contracts.py` | `EXECUTED` (`exit=0`) | Format tag `vX.Y.Z` terdeteksi lebih baru oleh `parseSemver`/`isNewerVersion`, dan highlight PR berada pada 400 karakter pertama `release-notes.md`. |
-| Audit Batasan Scope (Non-Goals) | Inspeksi file workspace | `EXECUTED` | Tidak ada modifikasi pada `app/**`, `build.gradle.kts`, maupun `UpdateChecker.kt`. |
+| Audit Batasan Scope (Non-Goals) | Inspeksi file workspace | `EXECUTED` | Tidak ada perubahan pada kode Android (`app/**`, `build.gradle.kts`, `UpdateChecker.kt`). |
 
 ### 2.2 `AUTOMATED_BY_GITFLOW` (Ditangani Otomatis Pasca *Final PM Sign-off*)
 

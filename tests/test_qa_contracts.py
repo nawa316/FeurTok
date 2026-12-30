@@ -14,8 +14,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
-BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+RELEASE_WORKFLOW = WORKFLOWS_DIR / "release.yml"
+BUILD_WORKFLOW = WORKFLOWS_DIR / "build.yml"
 RELEASE_NOTES_CONFIG = ROOT / ".github" / "release.yml"
 RESOLVE_SCRIPT = ROOT / ".github" / "scripts" / "resolve_release.py"
 CHANGELOG_SCRIPT = ROOT / ".github" / "scripts" / "generate_changelog.py"
@@ -556,6 +557,484 @@ class TestQAReleaseWorkflowContracts(unittest.TestCase):
         )
         self.assertFalse(already_tagged["should_release"])
         self.assertIn("already tagged", already_tagged["reason"].lower())
+
+
+def _strip_yaml_comment(value: str) -> str:
+    """Strip trailing YAML comment outside quotes."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or value[idx - 1].isspace():
+                return value[:idx].strip()
+    return value.strip()
+
+
+def _extract_raw_job_blocks(yaml_text: str) -> dict[str, str]:
+    """Extract raw text block per job ID under top-level `jobs:`."""
+    blocks: dict[str, str] = {}
+    in_jobs = False
+    job_indent: int | None = None
+    current_job: str | None = None
+    current_lines: list[str] = []
+
+    def _flush() -> None:
+        if current_job is not None:
+            blocks[current_job] = "\n".join(current_lines)
+
+    for line in yaml_text.splitlines():
+        stripped = line.strip()
+        if not in_jobs:
+            if re.match(r"^jobs:\s*(#.*)?$", line):
+                in_jobs = True
+            continue
+        if stripped and not stripped.startswith("#"):
+            indent = len(line) - len(line.lstrip(" "))
+            if indent == 0:
+                _flush()
+                current_job = None
+                break
+            if job_indent is None:
+                job_indent = indent
+            if indent == job_indent:
+                m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_-]*):\s*(#.*)?$", line)
+                if m:
+                    _flush()
+                    current_job = m.group(1)
+                    current_lines = [line]
+                    continue
+        if current_job is not None:
+            current_lines.append(line)
+    _flush()
+    return blocks
+
+
+def _extract_workflow_job_needs_stdlib(yaml_text: str) -> dict[str, list[str]]:
+    """Pure Python 3 stdlib parser for GitHub Actions `jobs -> needs` (EC-06)."""
+    raw_blocks = _extract_raw_job_blocks(yaml_text)
+    result: dict[str, list[str]] = {}
+
+    for job_id, block in raw_blocks.items():
+        block_lines = block.splitlines()
+        job_header_indent = len(block_lines[0]) - len(block_lines[0].lstrip(" "))
+        prop_indent: int | None = None
+        for line in block_lines[1:]:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent > job_header_indent:
+                prop_indent = indent if prop_indent is None else min(prop_indent, indent)
+
+        needs_list: list[str] = []
+        idx = 1
+        while idx < len(block_lines):
+            line = block_lines[idx]
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                idx += 1
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if prop_indent is not None and indent == prop_indent:
+                m_needs = re.match(r"^\s*needs:\s*(.*)$", line)
+                if m_needs:
+                    rest = _strip_yaml_comment(m_needs.group(1))
+                    if rest:
+                        if rest.startswith("[") and rest.endswith("]"):
+                            inner = rest[1:-1].strip()
+                            if inner:
+                                for item in inner.split(","):
+                                    cleaned = item.strip().strip("'\"")
+                                    if cleaned:
+                                        needs_list.append(cleaned)
+                        else:
+                            needs_list.append(rest.strip("'\""))
+                    else:
+                        idx += 1
+                        while idx < len(block_lines):
+                            sub = block_lines[idx]
+                            sub_stripped = sub.strip()
+                            if not sub_stripped or sub_stripped.startswith("#"):
+                                idx += 1
+                                continue
+                            sub_indent = len(sub) - len(sub.lstrip(" "))
+                            if sub_indent <= prop_indent:
+                                idx -= 1
+                                break
+                            m_item = re.match(r"^\s*-\s*(.+)$", sub)
+                            if m_item:
+                                cleaned = _strip_yaml_comment(m_item.group(1)).strip("'\"")
+                                if cleaned:
+                                    needs_list.append(cleaned)
+                            idx += 1
+            idx += 1
+        result[job_id] = needs_list
+    return result
+
+
+def extract_workflow_job_needs(yaml_text: str) -> dict[str, list[str]]:
+    """Extract `job_id -> [needs...]` using PyYAML when available, else stdlib fallback."""
+    try:
+        import yaml  # type: ignore
+
+        parsed = yaml.safe_load(yaml_text) or {}
+        jobs_dict = parsed.get("jobs") or {}
+        result: dict[str, list[str]] = {}
+        for job_id, job_def in jobs_dict.items():
+            raw_needs = (job_def or {}).get("needs")
+            if raw_needs is None:
+                needs_list: list[str] = []
+            elif isinstance(raw_needs, str):
+                needs_list = [raw_needs.strip()]
+            elif isinstance(raw_needs, list):
+                needs_list = [str(item).strip() for item in raw_needs if str(item).strip()]
+            else:
+                raise ValueError(f"Unsupported needs value for job '{job_id}': {raw_needs!r}")
+            result[str(job_id)] = needs_list
+        return result
+    except ImportError:
+        return _extract_workflow_job_needs_stdlib(yaml_text)
+
+
+def validate_needs_dag(
+    job_needs: dict[str, list[str]], workflow_name: str = "<workflow>"
+) -> list[str]:
+    """Validate that a workflow `jobs -> needs` graph is a valid non-empty DAG.
+
+    Returns a list of error strings; an empty list means the graph is valid.
+    """
+    errors: list[str] = []
+    if not job_needs:
+        return [f"{workflow_name}: workflow must define at least one job"]
+
+    for job_id, deps in job_needs.items():
+        for dep in deps:
+            if dep == job_id:
+                errors.append(f"{workflow_name}: job '{job_id}' cannot depend on itself")
+            elif dep not in job_needs:
+                errors.append(
+                    f"{workflow_name}: job '{job_id}' depends on unknown job '{dep}'"
+                )
+
+    state: dict[str, int] = {}
+    stack: list[str] = []
+
+    def _dfs(node: str) -> None:
+        state[node] = 1
+        stack.append(node)
+        for dep in job_needs.get(node, []):
+            if dep not in job_needs or dep == node:
+                continue
+            dep_state = state.get(dep, 0)
+            if dep_state == 1:
+                cycle_start = stack.index(dep)
+                cycle_path = " -> ".join(stack[cycle_start:] + [dep])
+                errors.append(
+                    f"{workflow_name}: circular needs dependency detected ({cycle_path})"
+                )
+            elif dep_state == 0:
+                _dfs(dep)
+        stack.pop()
+        state[node] = 2
+
+    for job_id in job_needs:
+        if state.get(job_id, 0) == 0:
+            _dfs(job_id)
+
+    return errors
+
+
+class TestQAWorkflowGraphAndFixContracts(unittest.TestCase):
+    """QA verification for PRD v2.0 AC-01..AC-06 and negative tests EC-01..EC-06."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.release_yml = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        cls.build_yml = BUILD_WORKFLOW.read_text(encoding="utf-8")
+        cls.resolver = _load_module("qa_v2_resolve_release", RESOLVE_SCRIPT)
+
+    def test_v2_ac01_release_workflow_2_job_structure_no_broken_publish_job(self) -> None:
+        job_needs = extract_workflow_job_needs(self.release_yml)
+        self.assertEqual(set(job_needs.keys()), {"prepare", "release"})
+        self.assertEqual(job_needs["prepare"], [])
+        self.assertEqual(job_needs["release"], ["prepare"])
+        self.assertNotIn("verify-and-build", self.release_yml)
+        self.assertNotIn("publish-release", self.release_yml)
+        self.assertNotIn("startsWith(github.ref, 'refs/tags/v')", self.release_yml)
+
+        raw_blocks = _extract_raw_job_blocks(self.release_yml)
+        release_block = raw_blocks["release"]
+        self.assertIn("needs.prepare.outputs.should_release == 'true'", release_block)
+        self.assertIn("sha256sum -c", release_block)
+        self.assertIn("softprops/action-gh-release@v2", release_block)
+        self.assertIn("body_path: release-notes.md", release_block)
+
+    def test_v2_ac02_release_job_permissions_contents_write_and_build_read_only(self) -> None:
+        raw_blocks = _extract_raw_job_blocks(self.release_yml)
+        prepare_block = raw_blocks["prepare"]
+        release_block = raw_blocks["release"]
+
+        self.assertIn("contents: read", prepare_block)
+        self.assertIn("pull-requests: read", prepare_block)
+        self.assertIn("contents: write", release_block)
+        self.assertNotIn("contents: read", release_block)
+
+        self.assertIn("contents: read", self.build_yml)
+        self.assertNotIn("contents: write", self.build_yml)
+
+        try:
+            import yaml  # type: ignore
+
+            parsed_rel = yaml.safe_load(self.release_yml)
+            self.assertEqual(
+                (parsed_rel["jobs"]["release"].get("permissions") or {}).get("contents"),
+                "write",
+            )
+            parsed_build = yaml.safe_load(self.build_yml)
+            self.assertEqual(
+                (parsed_build.get("permissions") or {}).get("contents"),
+                "read",
+            )
+        except ImportError:
+            pass
+
+    def test_v2_ac03_no_duplicate_static_contract_tests_and_valid_step_order(self) -> None:
+        raw_blocks = _extract_raw_job_blocks(self.release_yml)
+        self.assertEqual(
+            self.release_yml.count("python3 -m unittest discover -s tests -v"),
+            1,
+            "Static contract tests must run exactly once in release.yml without duplication",
+        )
+        self.assertIn("python3 -m unittest discover -s tests -v", raw_blocks["prepare"])
+        self.assertNotIn("python3 -m unittest discover -s tests -v", raw_blocks["release"])
+
+        idx_sha_verify = self.release_yml.index("sha256sum -c")
+        idx_publish = self.release_yml.index("softprops/action-gh-release@v2")
+        self.assertLess(idx_sha_verify, idx_publish)
+
+    def test_v2_ac04_build_and_release_concurrency_policies(self) -> None:
+        self.assertIn("concurrency:", self.build_yml)
+        self.assertIn("group: build-${{ github.workflow }}-${{ github.ref }}", self.build_yml)
+        self.assertIn("cancel-in-progress: true", self.build_yml)
+
+        self.assertIn("concurrency:", self.release_yml)
+        self.assertIn("group: release-feurtok", self.release_yml)
+        self.assertIn("cancel-in-progress: false", self.release_yml)
+
+        try:
+            import yaml  # type: ignore
+
+            parsed_build = yaml.safe_load(self.build_yml)
+            self.assertEqual(
+                parsed_build["concurrency"]["group"],
+                "build-${{ github.workflow }}-${{ github.ref }}",
+            )
+            self.assertIs(parsed_build["concurrency"]["cancel-in-progress"], True)
+
+            parsed_rel = yaml.safe_load(self.release_yml)
+            self.assertEqual(parsed_rel["concurrency"]["group"], "release-feurtok")
+            self.assertIs(parsed_rel["concurrency"]["cancel-in-progress"], False)
+        except ImportError:
+            pass
+
+    def test_v2_ac05_all_workflows_have_valid_needs_dag_and_expressions(self) -> None:
+        workflow_files = sorted(
+            list(WORKFLOWS_DIR.glob("*.yml")) + list(WORKFLOWS_DIR.glob("*.yaml"))
+        )
+        workflow_names = {wf.name for wf in workflow_files}
+        self.assertIn("build.yml", workflow_names)
+        self.assertIn("release.yml", workflow_names)
+
+        for wf_path in workflow_files:
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertNotIn("\t", text, f"{wf_path.name} must not contain tab indentation")
+
+            job_needs_primary = extract_workflow_job_needs(text)
+            job_needs_stdlib = _extract_workflow_job_needs_stdlib(text)
+            self.assertEqual(
+                job_needs_primary,
+                job_needs_stdlib,
+                f"{wf_path.name}: primary parser and stdlib fallback diverged",
+            )
+
+            errors = validate_needs_dag(job_needs_primary, wf_path.name)
+            self.assertEqual(errors, [], f"{wf_path.name} DAG errors: {errors}")
+
+            raw_blocks = _extract_raw_job_blocks(text)
+            for job_id, raw_block in raw_blocks.items():
+                declared_needs = set(job_needs_primary.get(job_id, []))
+                referenced_jobs = set(
+                    re.findall(r"\bneeds\.([A-Za-z_][A-Za-z0-9_-]*)\.", raw_block)
+                )
+                self.assertTrue(
+                    referenced_jobs.issubset(declared_needs),
+                    f"{wf_path.name}: job '{job_id}' references undeclared needs "
+                    f"{referenced_jobs - declared_needs}",
+                )
+
+    def test_v2_ec01_negative_dangling_and_unknown_needs_rejected(self) -> None:
+        broken_single = {
+            "prepare": [],
+            "release": ["prepare"],
+            "publish-release": ["verify-and-build"],
+        }
+        errors_single = validate_needs_dag(broken_single, "broken-single.yml")
+        self.assertTrue(
+            any("verify-and-build" in err for err in errors_single),
+            f"Expected unknown job error for verify-and-build, got: {errors_single}",
+        )
+
+        broken_list = {
+            "prepare": [],
+            "release": ["prepare", "nonexistent"],
+        }
+        errors_list = validate_needs_dag(broken_list, "broken-list.yml")
+        self.assertTrue(
+            any("nonexistent" in err for err in errors_list),
+            f"Expected unknown job error for nonexistent, got: {errors_list}",
+        )
+
+        errors_empty = validate_needs_dag({}, "empty.yml")
+        self.assertTrue(errors_empty, "Expected error for workflow with zero jobs")
+
+    def test_v2_ec02_negative_self_and_circular_needs_rejected(self) -> None:
+        self_dep = {"release": ["release"]}
+        errors_self = validate_needs_dag(self_dep, "self-dep.yml")
+        self.assertTrue(
+            any("cannot depend on itself" in err for err in errors_self),
+            f"Expected self-dependency error, got: {errors_self}",
+        )
+
+        cycle_2 = {"a": ["b"], "b": ["a"]}
+        errors_c2 = validate_needs_dag(cycle_2, "cycle-2.yml")
+        self.assertTrue(
+            any("circular needs dependency" in err for err in errors_c2),
+            f"Expected 2-node cycle error, got: {errors_c2}",
+        )
+
+        cycle_3 = {"a": ["b"], "b": ["c"], "c": ["a"]}
+        errors_c3 = validate_needs_dag(cycle_3, "cycle-3.yml")
+        self.assertTrue(
+            any("circular needs dependency" in err for err in errors_c3),
+            f"Expected 3-node cycle error, got: {errors_c3}",
+        )
+
+    def test_v2_ec03_non_tag_triggers_publish_and_skip_guard(self) -> None:
+        self.assertNotIn("startsWith(github.ref, 'refs/tags/v')", self.release_yml)
+
+        # Merged PR to main -> should_release True
+        pr_main = self.resolver.resolve_release_context(
+            event_name="push",
+            ref="refs/heads/main",
+            gradle_version=(0, 1, 5),
+            existing_tags=["v0.1.5"],
+            pulls_payload=[
+                {
+                    "number": 99,
+                    "title": "Fix workflow",
+                    "merged_at": "2026-12-31T03:00:00Z",
+                    "base": {"ref": "main"},
+                }
+            ],
+        )
+        self.assertTrue(pr_main["should_release"])
+
+        # workflow_dispatch -> should_release True
+        dispatch = self.resolver.resolve_release_context(
+            event_name="workflow_dispatch",
+            ref="refs/heads/main",
+            gradle_version=(0, 1, 5),
+            existing_tags=["v0.1.5"],
+            input_tag="",
+            input_prerelease=False,
+        )
+        self.assertTrue(dispatch["should_release"])
+
+        # Direct non-PR push -> should_release False (job release skipped)
+        direct_push = self.resolver.resolve_release_context(
+            event_name="push",
+            ref="refs/heads/main",
+            gradle_version=(0, 1, 5),
+            existing_tags=["v0.1.5"],
+            pulls_payload=[],
+        )
+        self.assertFalse(direct_push["should_release"])
+
+    def test_v2_ec04_least_privilege_and_no_pull_request_target(self) -> None:
+        for wf_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertNotIn("pull_request_target", text, f"{wf_path.name} uses pull_request_target")
+            self.assertNotIn("write-all", text, f"{wf_path.name} uses overly broad write-all")
+            self.assertIsNone(
+                re.search(r"echo\s+.*FEURTOK_KEYSTORE_PASS", text),
+                f"{wf_path.name} leaks keystore password",
+            )
+            self.assertIsNone(
+                re.search(r"echo\s+.*FEURTOK_KEY_PASS", text),
+                f"{wf_path.name} leaks key password",
+            )
+
+        self.assertNotIn("contents: write", self.build_yml)
+
+    def test_v2_ec05_concurrency_misconfiguration_guards(self) -> None:
+        # build.yml must isolate concurrency by workflow + ref and cancel stale runs
+        self.assertIn("github.workflow", self.build_yml)
+        self.assertIn("github.ref", self.build_yml)
+        self.assertIn("cancel-in-progress: true", self.build_yml)
+        self.assertNotIn("cancel-in-progress: false", self.build_yml)
+
+        # release.yml must never cancel in-progress releases
+        self.assertIn("cancel-in-progress: false", self.release_yml)
+        self.assertNotIn("cancel-in-progress: true", self.release_yml)
+
+    def test_v2_ec06_stdlib_needs_parser_all_yaml_formats_and_no_duplicate_step(self) -> None:
+        synthetic_yaml = """\
+name: Synthetic DAG Test
+on: [push]
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "prepare"
+  build:
+    needs: prepare # inline comment
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "build"
+  verify:
+    needs: 'build'
+    runs-on: ubuntu-latest
+  package:
+    needs: [prepare, "verify"] # inline list
+    runs-on: ubuntu-latest
+  publish:
+    needs:
+      - prepare
+      - package # multiline item comment
+    runs-on: ubuntu-latest
+"""
+        parsed = _extract_workflow_job_needs_stdlib(synthetic_yaml)
+        self.assertEqual(
+            parsed,
+            {
+                "prepare": [],
+                "build": ["prepare"],
+                "verify": ["build"],
+                "package": ["prepare", "verify"],
+                "publish": ["prepare", "package"],
+            },
+        )
+        self.assertEqual(validate_needs_dag(parsed, "synthetic.yml"), [])
+
+        # Confirm zero duplication of unittest step in release.yml
+        self.assertEqual(
+            self.release_yml.count("python3 -m unittest discover -s tests -v"),
+            1,
+        )
 
 
 if __name__ == "__main__":
