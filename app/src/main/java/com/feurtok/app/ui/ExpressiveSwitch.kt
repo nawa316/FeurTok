@@ -12,9 +12,9 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.Switch
 
 /**
- * Custom Material 3 Expressive monochrome switch drawn purely in code.
- * 52x32dp track with 2dp outline; handle expands from 16dp to 24dp when checked
- * and draws a crisp check mark inside the handle.
+ * Custom Apple Liquid Glass + Material 3 Expressive monochrome switch drawn purely in code.
+ * 52x32dp translucent frosted glass track with luminous hairline border and top specular
+ * highlight; handle expands from 16dp to 24dp when checked and draws a crisp check mark.
  */
 class ExpressiveSwitch(context: Context) : View(context) {
 
@@ -23,9 +23,14 @@ class ExpressiveSwitch(context: Context) : View(context) {
     private var animator: ValueAnimator? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = MonochromeTokens.dpF(context, 1f)
+        color = MonochromeTokens.GLASS_SPECULAR_TOP
+    }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = MonochromeTokens.dpF(context, 2f)
+        strokeWidth = MonochromeTokens.dpF(context, 1.5f)
     }
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -37,6 +42,7 @@ class ExpressiveSwitch(context: Context) : View(context) {
     }
 
     private val trackRect = RectF()
+    private val specularRect = RectF()
     private val checkPath = Path()
 
     private val viewW = MonochromeTokens.dp(context, 56f)
@@ -45,6 +51,7 @@ class ExpressiveSwitch(context: Context) : View(context) {
     private val trackH = MonochromeTokens.dpF(context, 32f)
     private val uncheckedRadius = MonochromeTokens.dpF(context, 8f)
     private val checkedRadius = MonochromeTokens.dpF(context, 12f)
+    private val specularInset = MonochromeTokens.dpF(context, 1.5f)
 
     var isChecked: Boolean
         get() = checked
@@ -75,6 +82,12 @@ class ExpressiveSwitch(context: Context) : View(context) {
         }
     }
 
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(viewW, viewH)
     }
@@ -98,8 +111,21 @@ class ExpressiveSwitch(context: Context) : View(context) {
         canvas.drawRoundRect(trackRect, corner, corner, trackPaint)
 
         if (progress < 1f) {
-            borderPaint.color = MonochromeTokens.OUTLINE
-            borderPaint.alpha = ((1f - progress) * 255).toInt()
+            val uncheckedFade = (1f - progress).coerceIn(0f, 1f)
+
+            // Subtle inner top specular reflection on the frosted glass track
+            specularRect.set(
+                left + specularInset,
+                top + specularInset,
+                right - specularInset,
+                bottom - specularInset,
+            )
+            specularPaint.alpha = (0x38 * uncheckedFade).toInt()
+            canvas.drawRoundRect(specularRect, corner - specularInset, corner - specularInset, specularPaint)
+
+            // Luminous glass hairline border
+            borderPaint.color = MonochromeTokens.GLASS_BORDER_STRONG
+            borderPaint.alpha = (0x6B * uncheckedFade).toInt()
             val inset = borderPaint.strokeWidth / 2f
             trackRect.inset(inset, inset)
             canvas.drawRoundRect(trackRect, corner, corner, borderPaint)
@@ -113,7 +139,7 @@ class ExpressiveSwitch(context: Context) : View(context) {
         val thumbX = startX + (endX - startX) * progress
 
         thumbPaint.color = blendColor(
-            MonochromeTokens.OUTLINE,
+            MonochromeTokens.ON_SURFACE_VARIANT,
             MonochromeTokens.ON_PRIMARY,
             progress,
         )
