@@ -1318,10 +1318,10 @@ class TestQAMonochromeAndVerifyFixContracts(unittest.TestCase):
         )
         self.assertIn("flushWebViewCookies()", on_page_finished_block)
 
-        # No hardcoded desktop Linux UA; uses real WebView UA sanitized via RequestFilter
+        # No hardcoded desktop Linux UA; uses real WebView UA synced to clean Desktop Chrome UA via RequestFilter
         self.assertNotIn("X11; Linux x86_64", main_kt)
         self.assertIn("WebSettings.getDefaultUserAgent(this)", main_kt)
-        self.assertIn("RequestFilter.sanitizeUserAgent(rawUa)", main_kt)
+        self.assertIn("RequestFilter.buildDesktopUserAgent(rawUa)", main_kt)
 
     # ------------------------------------------------------------------
     # AC-05: Verification modal early-return & CSS/DOM protection
@@ -1644,6 +1644,278 @@ class TestQAMonochromeAndVerifyFixContracts(unittest.TestCase):
                 validate_needs_dag(job_needs, wf_path.name),
                 [],
                 f"CI workflow regression in {wf_path.name}",
+            )
+
+
+# ======================================================================
+# v4.0 Static Contract Tests: v0.1.6 Regression Fix (Desktop Chrome UA,
+# Anti-Double-Navbar, Search/Profile Content Protection, v0.1.6 Hygiene)
+# ======================================================================
+
+
+def _mirror_build_desktop_user_agent(raw_ua: str | None, fallback_ua: str) -> str:
+    """Mirror of RequestFilter.buildDesktopUserAgent(rawUa)."""
+    if not raw_ua:
+        return fallback_ua
+    m = re.search(r"\bChrome/(\d+(?:\.\d+){1,3})\b", raw_ua, flags=re.IGNORECASE)
+    if m and m.group(1):
+        return (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            f"(KHTML, like Gecko) Chrome/{m.group(1)} Safari/537.36"
+        )
+    return fallback_ua
+
+
+class TestQAV016RegressionFixContracts(unittest.TestCase):
+    """QA verification for PRD v4.0 AC-01..AC-07 and EC-01..EC-06."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.native_sources = {
+            name: path.read_text(encoding="utf-8")
+            for name, path in NATIVE_UI_FILES.items()
+        }
+        cls.request_filter = REQUEST_FILTER_FILE.read_text(encoding="utf-8")
+        cls.script_builder = SCRIPT_BUILDER_FILE.read_text(encoding="utf-8")
+        cls.jvm_tests = JVM_UNIT_TEST_FILE.read_text(encoding="utf-8")
+
+    # ------------------------------------------------------------------
+    # AC-01: Clean Desktop Chrome UA synced with WebView Chromium version
+    # ------------------------------------------------------------------
+    def test_v4_ac01_clean_desktop_chrome_user_agent_and_main_activity(self) -> None:
+        m_fallback = re.search(
+            r'const val FALLBACK_DESKTOP_USER_AGENT\s*=\s*"([^"]+)"',
+            self.request_filter,
+        )
+        self.assertIsNotNone(m_fallback, "FALLBACK_DESKTOP_USER_AGENT not found in RequestFilter.kt")
+        fallback_ua = m_fallback.group(1)
+        self.assertIn("X11; Linux x86_64", fallback_ua)
+        self.assertIn("Chrome/", fallback_ua)
+        for forbidden in ("; wv", "Version/", "Android", "Mobile"):
+            self.assertNotIn(forbidden, fallback_ua)
+
+        fn_block = _extract_kotlin_block(
+            self.request_filter, "fun buildDesktopUserAgent(rawUa: String?): String"
+        )
+        self.assertIn("CHROME_VERSION_REGEX", fn_block)
+        self.assertIn("FALLBACK_DESKTOP_USER_AGENT", fn_block)
+
+        main_kt = self.native_sources["MainActivity.kt"]
+        self.assertNotIn("X11; Linux x86_64", main_kt)
+        self.assertRegex(
+            main_kt,
+            r"try\s*\{\s*WebSettings\.getDefaultUserAgent\(this\)\s*\}\s*catch",
+        )
+        self.assertIn("RequestFilter.buildDesktopUserAgent(rawUa)", main_kt)
+
+        sample_wv_ua = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
+        )
+        desktop_ua = _mirror_build_desktop_user_agent(sample_wv_ua, fallback_ua)
+        self.assertEqual(
+            desktop_ua,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Safari/537.36",
+        )
+        for forbidden in ("; wv", "Version/", "Android", "Mobile"):
+            self.assertNotIn(forbidden, desktop_ua)
+
+    # ------------------------------------------------------------------
+    # AC-02: Defense-in-depth anti-double-navbar (CSS + JS)
+    # ------------------------------------------------------------------
+    def test_v4_ac02_defense_in_depth_anti_double_navbar_css_and_js(self) -> None:
+        for css_selector in (
+            '[data-e2e="bottom-nav"]',
+            '[class*="BottomNav"]',
+            '[class*="TabBar"]',
+            '[class*="FooterNav"]',
+        ):
+            self.assertIn(
+                css_selector,
+                self.script_builder,
+                f"Missing anti-double-navbar CSS selector: {css_selector}",
+            )
+
+        hide_bottom_block = _extract_kotlin_block(
+            self.script_builder, "function hideTikTokBottomNav()"
+        )
+        for token in (
+            "fixed",
+            "sticky",
+            "#feurtok-yt-shell",
+            "#feurtok-watch-shell",
+            "VERIFY_MODAL_SELECTOR",
+            "containsProfileContent",
+            "containsSearchContent",
+        ):
+            self.assertIn(
+                token,
+                hide_bottom_block,
+                f"hideTikTokBottomNav() missing required guard/logic: {token}",
+            )
+        self.assertIn("hideTikTokBottomNav();", self.script_builder)
+
+    # ------------------------------------------------------------------
+    # AC-03: Search & Profile content protection + Search sidebar removal
+    # ------------------------------------------------------------------
+    def test_v4_ac03_search_and_profile_content_protection_and_search_sidebar(self) -> None:
+        for token in (
+            "html.feurtok-search-page",
+            "html.feurtok-profile-page",
+            'html.feurtok-search-page aside:not(.ft-watch-aside)',
+            'html.feurtok-search-page nav:not([role="tablist"])',
+            "function containsProfileContent(el)",
+            "function containsSearchContent(el)",
+            "function enforceSearchMobileWidth()",
+            '[data-e2e="user-post-item-list"]',
+            '[data-e2e="user-post-item"]',
+            '[data-e2e="search_top-item-list"]',
+            '[data-e2e="search-video-item-list"]',
+        ):
+            self.assertIn(
+                token,
+                self.script_builder,
+                f"Missing Search/Profile protection token in TikTokScriptBuilder.kt: {token}",
+            )
+
+    # ------------------------------------------------------------------
+    # AC-04: FYP/Following harvester & scroll-lock fix intact 100%
+    # ------------------------------------------------------------------
+    def test_v4_ac04_fyp_following_harvester_and_scroll_lock_intact(self) -> None:
+        for token in (
+            "function isCapturableUrl(url)",
+            "/api/recommend/item_list",
+            "/api/following/item_list",
+            "__UNIVERSAL_DATA_FOR_REHYDRATION__",
+            "extractFromReactFiber",
+            "harvestDomFallback",
+            "lastShellSignature",
+            "lastWatchSignature",
+            "savedGridScrollTop",
+            "function releaseVideoElement(v)",
+            "function ensureShellScrollable(shell)",
+        ):
+            self.assertIn(
+                token,
+                self.script_builder,
+                f"FYP/Following harvester or scroll-lock regression: missing {token}",
+            )
+
+    # ------------------------------------------------------------------
+    # AC-05: 100% preservation of v0.1.6 hygiene & Monochrome Dark perf
+    # ------------------------------------------------------------------
+    def test_v4_ac05_v016_hygiene_and_monochrome_performance_intact(self) -> None:
+        all_ui = dict(self.native_sources)
+        all_ui["TikTokScriptBuilder.kt"] = self.script_builder
+        for filename, content in all_ui.items():
+            for banned in ("backdrop-filter", "FLAG_BLUR_BEHIND", "#080A0F", "#080a0f"):
+                self.assertNotIn(banned, content, f"AC-05 regression: {banned} found in {filename}")
+
+        main_kt = self.native_sources["MainActivity.kt"]
+        self.assertIn("CookieManager.getInstance().flush()", main_kt)
+        self.assertIn("flushWebViewCookies()", _extract_kotlin_block(main_kt, "override fun onPause()"))
+        self.assertIn(
+            "flushWebViewCookies()",
+            _extract_kotlin_block(main_kt, "override fun onPageFinished(view: WebView?, url: String?)"),
+        )
+        enforce_profile = _extract_kotlin_block(
+            self.script_builder, "function enforceProfileMobileWidth()"
+        )
+        self.assertIn("if (isAuthOrVerifyPresent()) return;", enforce_profile)
+
+    # ------------------------------------------------------------------
+    # AC-06: JVM unit tests cover v4.0 Desktop UA, anti-double-navbar, regressions
+    # ------------------------------------------------------------------
+    def test_v4_ac06_jvm_unit_tests_cover_v4_and_regressions(self) -> None:
+        for expected_test in (
+            "fun buildsCleanDesktopUserAgentSyncedWithDeviceChromeVersion()",
+            "fun antiDoubleNavbarAndSearchProfileProtectionArePresentInScript()",
+            "fun allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass()",
+            "fun pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals()",
+            "fun profileWidthGuardYieldsToVerificationModals()",
+            "fun profileSidebarRemovalCoversHashedContainersAndComputedStyles()",
+            "fun fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup()",
+        ):
+            self.assertIn(
+                expected_test,
+                self.jvm_tests,
+                f"RequestFilterAndScriptTest.kt missing required test: {expected_test}",
+            )
+
+    # ------------------------------------------------------------------
+    # EC-01: Malformed, null, blank, or Chrome-less UA falls back safely
+    # ------------------------------------------------------------------
+    def test_v4_ec01_negative_malformed_or_missing_chrome_ua_falls_back_to_desktop(self) -> None:
+        m_fallback = re.search(
+            r'const val FALLBACK_DESKTOP_USER_AGENT\s*=\s*"([^"]+)"',
+            self.request_filter,
+        )
+        self.assertIsNotNone(m_fallback)
+        fallback_ua = m_fallback.group(1)
+
+        for bad_input in (
+            None,
+            "",
+            "   ",
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36",
+            "corrupted-ua",
+        ):
+            res = _mirror_build_desktop_user_agent(bad_input, fallback_ua)
+            self.assertEqual(res, fallback_ua)
+            for forbidden in ("; wv", "Version/", "Android", "Mobile"):
+                self.assertNotIn(forbidden, res)
+
+    # ------------------------------------------------------------------
+    # EC-02: hideTikTokBottomNav & hideLeftSidebarElement protect content/shells
+    # ------------------------------------------------------------------
+    def test_v4_ec02_negative_hide_tiktok_bottom_nav_protects_content_and_shells(self) -> None:
+        hide_bottom = _extract_kotlin_block(self.script_builder, "function hideTikTokBottomNav()")
+        hide_sidebar = _extract_kotlin_block(self.script_builder, "function hideLeftSidebarElement(el)")
+        for block_name, block in (
+            ("hideTikTokBottomNav", hide_bottom),
+            ("hideLeftSidebarElement", hide_sidebar),
+        ):
+            for guard in (
+                "#feurtok-yt-shell",
+                "#feurtok-watch-shell",
+                "VERIFY_MODAL_SELECTOR",
+                "containsProfileContent",
+                "containsSearchContent",
+            ):
+                self.assertIn(guard, block, f"{block_name} missing EC-02 guard: {guard}")
+
+    # ------------------------------------------------------------------
+    # EC-03..EC-06 & AC-07: Host-only allowlist, verify modal, WCAG AA, CI DAG
+    # ------------------------------------------------------------------
+    def test_v4_ec03_ec04_ec05_ec06_security_verify_wcag_and_ci_dag(self) -> None:
+        # EC-03: Host-only allowlist rejects ad/telemetry hosts even with spoofed path/query
+        self.assertFalse(_mirror_is_security_or_verification_host("ads.tiktok.com"))
+        self.assertFalse(_mirror_is_security_or_verification_host("mon-va.tiktokv.com"))
+        self.assertTrue(_mirror_is_security_or_verification_host("mssdk-va.tiktokv.com"))
+        self.assertTrue(_mirror_is_security_or_verification_host("verify.tiktok.com"))
+        self.assertTrue(_mirror_is_security_or_verification_host("sf16-website-login.neutral.ttwstatic.com"))
+
+        # EC-04: Verification modal early-return on profile & bottom-nav cleanup
+        self.assertIn(
+            "if (isAuthOrVerifyPresent()) return;",
+            _extract_kotlin_block(self.script_builder, "function enforceProfileMobileWidth()"),
+        )
+        self.assertIn(
+            "VERIFY_MODAL_SELECTOR",
+            _extract_kotlin_block(self.script_builder, "function hideTikTokBottomNav()"),
+        )
+
+        # EC-05: Core Monochrome Dark WCAG AA contrast >= 4.5:1
+        self.assertGreaterEqual(_wcag_contrast_ratio("#FFFFFF", "#000000"), 4.5)
+        self.assertGreaterEqual(_wcag_contrast_ratio("#B3B3B3", "#121212"), 4.5)
+
+        # EC-06 & AC-07: All CI/CD workflows have valid DAGs
+        for wf_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertEqual(
+                validate_needs_dag(extract_workflow_job_needs(text), wf_path.name),
+                [],
+                f"CI/CD workflow DAG regression in {wf_path.name}",
             )
 
 

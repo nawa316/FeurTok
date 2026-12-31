@@ -30,11 +30,12 @@ Berjalan untuk trigger `push` tag `v*`, merge Pull Request ke `main`/`master`, d
 
 ## 3. Staging Smoke Test Checklist (Pra-Gate #2)
 Unduh `FeurTok-debug-apk` atau `FeurTok-release-artifacts` dari GitHub Actions dan uji di perangkat Android (disarankan API 26–30 dan API 31–35):
+- [ ] **FYP & Following Video List (Desktop Chrome UA):** Buka tab **FYP** (`/foryou`) dan **Following** (`/following`), pastikan daftar video YouTube-style grid termuat penuh dengan paginasi eksplisit tanpa halaman kosong.
+- [ ] **Search Single Bottom Navbar & Responsiveness:** Buka tab **Search** (`/search`), pastikan hanya tampil **1 bottom navbar** (milik FeurTok, tanpa double navbar TikTok), sidebar kiri desktop tersembunyi, kotak pencarian responsif, dan hasil pencarian video/akun tampil rapi serta dapat dibuka.
+- [ ] **Profile Logged-In Video Grid & Single Navbar:** Login dan buka tab **Profile** (`/@username`), pastikan header profil (follower, bio) **dan** grid video 3 kolom di bawahnya tampil lengkap, tanpa sidebar kiri desktop, tanpa scroll horizontal, dan tanpa double bottom navbar.
 - [ ] **Pure Monochrome Dark (Lightweight & 60fps):** Verifikasi latar `#000000` solid, permukaan `#121212`/`#1C1C1C`/`#1E1E1E` tanpa efek blur/frosted glass, kontras WCAG AA, dan scrolling FYP/SettingsDialog lancar 60fps tanpa lag di API 26–35.
-- [ ] **TikTok Profile Verification Hygiene:** Buka beberapa halaman profil (`/@username`), pastikan cookie sesi tersimpan (`CookieManager.flush()`), frekuensi tantangan verifikasi puzzle berkurang signifikan, dan apabila modal verifikasi puzzle muncul tetap tampil berwarna penuh, tidak terpotong, serta slider putar berfungsi normal.
-- [ ] **US-1 Profile Full-Width:** Pastikan sidebar kiri desktop TikTok tidak terlihat di `/@username` dan grid 3 kolom tampil penuh tanpa scroll horizontal.
-- [ ] **US-2 FYP Scroll Stability:** Buka dan tutup >= 5 video di FYP berturut-turut (termasuk tombol Back Android & "Back to grid"), pastikan scroll vertikal FYP tetap lancar dan posisi scroll terjaga.
-- [ ] **Anti-Doomscroll Integrity:** Pastikan paginasi FYP, pemblokiran Live/Shop/Ads (`ads.tiktok.com`, `mon-va.tiktokv.com`), dan Unlock Timer berfungsi normal.
+- [ ] **TikTok Profile Verification Hygiene:** Pastikan cookie sesi tersimpan (`CookieManager.flush()`) dan apabila modal verifikasi puzzle muncul tetap tampil berwarna penuh, tidak terpotong, serta slider putar berfungsi normal.
+- [ ] **FYP Scroll Stability & Anti-Doomscroll Integrity:** Buka dan tutup >= 5 video di FYP berturut-turut (termasuk tombol Back Android & "Back to grid"), pastikan posisi scroll terjaga, serta pemblokiran Live/Shop/Ads (`ads.tiktok.com`, `mon-va.tiktokv.com`) dan Unlock Timer berfungsi normal.
 
 ---
 

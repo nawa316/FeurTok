@@ -128,21 +128,31 @@ FeurTok menggabungkan arsitektur anti-doomscrolling (FYP grid bergaya YouTube de
 
 ---
 
-## 5. Spesifikasi Layout Profile Mobile Full-Width & Proteksi Modal Verifikasi
+## 5. Spesifikasi Layout Profile & Search Mobile Full-Width, Anti-Double-Navbar & Proteksi Modal Verifikasi
 
-### 5.1 Penghilangan Sidebar Kiri & Normalisasi Lebar (Zero Regression)
-1. **CSS Selector Komprehensif:** Saat `html.feurtok-profile-page` aktif, sembunyikan `[data-e2e="nav-sidebar"]`, `[data-e2e="side-nav"]`, `[class*="SideNav"]`, `[class*="Sider"]`, `[class*="LeftBar"]`, `aside:not(.ft-watch-aside)`, dan `nav:not([role="tablist"])`.
-2. **Deteksi Struktural & Geometris JS (`enforceProfileMobileWidth()`):**
-   - Mendeteksi anchor navigasi (`[data-e2e="nav-foryou"]`, dll.) serta panel left-rail geometris tanpa menyentuh konten profil (`containsProfileContent`).
-   - Membaca `window.getComputedStyle(el)` untuk menormalkan `margin-left`, `padding-left`, dan `grid-template-columns`.
-3. **Video Grid 3-Kolom:** `[data-e2e="user-post-item-list"]`, `user-liked-item-list`, `favorites-item-list`, `user-repost-item-list` menggunakan `display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important;`.
+### 5.1 Penghilangan Sidebar Kiri & Normalisasi Lebar Profile dan Search (Zero Regression)
+1. **CSS Selector Komprehensif:** Saat `html.feurtok-profile-page` atau `html.feurtok-search-page` aktif, sembunyikan `[data-e2e="nav-sidebar"]`, `[data-e2e="side-nav"]`, `[class*="SideNav"]`, `[class*="Sider"]`, `[class*="LeftBar"]`, `aside:not(.ft-watch-aside)`, `nav:not([role="tablist"])`, dan `[role="navigation"]:not([role="tablist"])`. Kontainer utama Search (`#main-content-general_search`, `#main-content-search_video`, `#main-content-search_user`, `[class*="DivSearchWrapper"]`) dinormalisasi ke `width: 100%`, `max-width: 100%`, `margin-left: 0`, `margin-right: 0`.
+2. **Deteksi Struktural & Geometris JS (`enforceProfileMobileWidth()` & `enforceSearchMobileWidth()`):**
+   - Mendeteksi anchor navigasi (`[data-e2e="nav-foryou"]`, dll.) serta panel left-rail geometris tanpa menyentuh konten utama.
+   - Membaca `window.getComputedStyle(el)` untuk menormalkan `margin-left`, `padding-left`, `grid-template-columns`, dan `min-width`.
+3. **Proteksi Konten Profile & Search (`containsProfileContent` & `containsSearchContent`):**
+   - `containsProfileContent(el)` melindungi `[data-e2e="user-title"]`, `[data-e2e="user-post-item-list"]`, `[data-e2e="user-post-item"]`, `[data-e2e="user-liked-item-list"]`, `[data-e2e="favorites-item-list"]`, `[data-e2e="user-repost-item-list"]`, `[data-e2e="user-avatar"]`, dan `#main-content-others_homepage`.
+   - `containsSearchContent(el)` melindungi `[data-e2e="search_top-item-list"]`, `[data-e2e="search-video-item-list"]`, `[data-e2e="search-user-item"]`, `#main-content-general_search`, `#main-content-search_video`, dan `#main-content-search_user`.
+   - `hideLeftSidebarElement(el)` dan `hideTikTokBottomNav()` selalu melewati elemen yang memenuhi `containsProfileContent(el) || containsSearchContent(el)`.
+4. **Grid Video Profile & Hasil Search:**
+   - Profile (`[data-e2e="user-post-item-list"]`, `user-liked-item-list`, `favorites-item-list`, `user-repost-item-list`) menggunakan grid 3 kolom (`repeat(3, minmax(0, 1fr))`, `gap: 6px`).
+   - Search (`[data-e2e="search_top-item-list"]`, `[data-e2e="search-video-item-list"]`) menggunakan grid 2 kolom (`repeat(2, minmax(0, 1fr))`, `gap: 10px`).
 
-### 5.2 Proteksi Modal Verifikasi / Puzzle CAPTCHA
+### 5.2 Defense-in-Depth Anti-Double-Navbar (CSS + `hideTikTokBottomNav()`)
+1. **Lapisan 1 — CSS Universal & Page-Scoped:** Menyembunyikan `[data-e2e="bottom-nav"]`, `[class*="BottomNav"]`, `[class*="DivBottomNav"]`, `[class*="TabBar"]`, `[class*="FooterNav"]`, serta `footer` pada `html.feurtok-search-page` dan `html.feurtok-profile-page` dengan pengecualian `#feurtok-yt-shell`, `#feurtok-watch-shell`, dan kontainer verifikasi/captcha.
+2. **Lapisan 2 — JS Geometric Guard (`hideTikTokBottomNav()`):** Dipanggil pada `window.__feurtokSweep()`, `MutationObserver`, dan interval 1.1 detik untuk menyembunyikan elemen `position: fixed`/`sticky` yang menempel di dasar viewport (`rect.bottom >= vh - 8`, `rect.height <= 110`, `rect.width >= vw * 0.6`) sambil mengecualikan `#feurtok-yt-shell`, `#feurtok-watch-shell`, `VERIFY_MODAL_SELECTOR`, `containsProfileContent(el)`, dan `containsSearchContent(el)` agar hanya `bottomNavBar` native FeurTok yang tampil.
+
+### 5.3 Proteksi Modal Verifikasi / Puzzle CAPTCHA
 1. **Deteksi Modal (`VERIFY_MODAL_SELECTOR` & `isAuthOrVerifyPresent()`):**
    - Mendeteksi rute auth (`/login`, `/signup`, `/passport`) serta kontainer `#tiktok-verify-ele`, `.captcha_verify_container`, `[id*="captcha"]`, `[class*="captcha"]`, `[class*="secsdk-captcha"]`, `iframe[src*="captcha"]`, dan `iframe[src*="verify"]`.
    - Sengaja tidak memakai `[class*="verify"]` polos pada deteksi boolean JS agar tidak false-positive pada badge centang verifikasi kreator.
 2. **Early Return & DOM Guard:**
-   - `enforceProfileMobileWidth()` segera berhenti (`if (isAuthOrVerifyPresent()) return;`) saat modal verifikasi aktif.
+   - `enforceProfileMobileWidth()`, `enforceSearchMobileWidth()`, dan `hideTikTokBottomNav()` segera berhenti (`if (isAuthOrVerifyPresent()) return;`) saat modal verifikasi aktif.
    - `hideLeftSidebarElement()` dan `hideOpenAppPrompts()` melewati elemen di dalam `VERIFY_MODAL_SELECTOR`.
 3. **CSS Exclusion & Color Preservation:**
    - Reset latar gelap (`:where(...)`), override `button`, `max-width`, dan `filter: grayscale(100%)` pada SVG mengecualikan seluruh kontainer captcha/verifikasi, dan blok proteksi eksplisit memastikan `#tiktok-verify-ele`, `.captcha_verify_container`, `[id*="captcha"]`, `[class*="captcha"]`, `[class*="secsdk-captcha"]` mempertahankan `max-width: none !important` serta `filter: none !important` untuk seluruh elemen anaknya.

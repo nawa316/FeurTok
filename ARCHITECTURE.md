@@ -1,39 +1,46 @@
 # FeurTok Technical Architecture Specification & ADRs
 
-**Proyek:** FeurTok (`proj-f1d27a24`)  
-**Versi Dokumen:** 3.0  
+**Proyek:** FeurTok (`proj-9781b37d`)  
+**Versi Dokumen:** 4.0  
 **Author:** System Architect / Tech Lead  
 **Target Platform:** Android (`minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`), Kotlin, AndroidX WebKit, WebView ES2020/CSS3 (`tiktok.com`), GitHub Actions CI/CD  
 **Referensi:** [PRD.md](./PRD.md), [docs/DESIGN.md](./docs/DESIGN.md), [RequestFilter.kt](./app/src/main/java/com/feurtok/app/core/RequestFilter.kt), [MainActivity.kt](./app/src/main/java/com/feurtok/app/MainActivity.kt), [TikTokScriptBuilder.kt](./app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt), [MonochromeTokens.kt](./app/src/main/java/com/feurtok/app/ui/MonochromeTokens.kt)
 
 ---
 
-## 1. Ringkasan Arsitektur & Tujuan v3.0
+## 1. Ringkasan Arsitektur & Tujuan v4.0
 
-Versi 3.0 mengembalikan seluruh lapisan visual FeurTok (Android Native UI & WebView Injected UI) dari Apple Liquid Glass ke **Pure Monochrome Dark** yang solid dan ringan demi responsivitas 60fps tanpa GPU backdrop-blur readback, sekaligus menerapkan **WebView Browser Hygiene & Verification Modal Protection** agar FeurTok tidak memicu tantangan verifikasi puzzle secara berlebihan pada halaman profil TikTok — **tanpa** membuat bot/bypass/solver CAPTCHA dan dengan **zero functional regression** terhadap perbaikan sebelumnya (penghapusan sidebar kiri profil, FYP scroll-lock fix, serta pipeline CI/CD 2-job).
+Versi 4.0 memperbaiki 4 regresi fungsional yang muncul pada v0.1.6 (feed FYP/Following gagal termuat normal, halaman Search memunculkan double navbar & tidak dapat digunakan, halaman Profile menampilkan header tanpa video di bawahnya + double navbar) dengan menggabungkan **stabilitas Desktop Web TikTok v0.1.5** dan **seluruh peningkatan performa & hygiene v0.1.6**:
 
-### Diagram Arsitektur Lapisan (v3.0)
+1. **Clean Desktop Chrome User-Agent (`RequestFilter.buildDesktopUserAgent` + `MainActivity.kt`):** Mengembalikan server `www.tiktok.com` ke mode Desktop Web penuh (API feed JSON lengkap, halaman Search interaktif, grid video Profile 3 kolom penuh, tanpa mobile bottom navbar) sambil secara dinamis menyinkronkan versi `Chrome/X.Y.Z.W` dari Chromium WebView perangkat — bebas `"; wv"`, `"Version/X.Y"`, `"Android"`, dan `"Mobile"`.
+2. **Defense-in-Depth Anti-Double-Navbar (`TikTokScriptBuilder.kt`):** Menyembunyikan seluruh varian bottom navbar TikTok melalui lapisan CSS + fungsi JS `hideTikTokBottomNav()` berbasis deteksi geometris (`position: fixed`/`sticky` di dasar viewport) dengan pengecualian ketat terhadap shell FeurTok, modal verifikasi, dan konten Profile/Search.
+3. **Proteksi Konten Profile & Search serta Pembersihan Sidebar Search (`TikTokScriptBuilder.kt`):** Memperkuat `containsProfileContent(el)`, menambahkan `containsSearchContent(el)`, dan membersihkan left sidebar desktop pada halaman Search melalui CSS + `enforceSearchMobileWidth()`.
+4. **Pelestarian 100% Peningkatan v0.1.6:** Pure Monochrome Dark ringan 60fps (zero `backdrop-filter`, zero `FLAG_BLUR_BEHIND`, zero `ZeroPaddingLayerDrawable`, kontras WCAG AA >= 4.5:1), host-only allowlist `isSecurityOrVerificationHost` (`mssdk*`, `verify*`, `*.ttwstatic.com`), `CookieManager.getInstance().flush()` pada `onPageFinished` & `onPause`, proteksi modal verifikasi puzzle (`VERIFY_MODAL_SELECTOR`, `isAuthOrVerifyPresent()`), FYP scroll-lock fix, dan pipeline CI/CD 2-job.
+
+### Diagram Arsitektur Lapisan (v4.0)
 
 ```mermaid
 flowchart TD
     subgraph Native["Android Native UI — Pure Monochrome Dark (Single-Layer Drawables, Zero Blur)"]
-        MA["MainActivity.kt\n(Sanitized Native UA + CookieManager.flush)"]
+        MA["MainActivity.kt\n(buildDesktopUserAgent + CookieManager.flush)"]
         MT["MonochromeTokens.kt\n(#000000 / #121212 / #1E1E1E / #2A2A2A)"]
         SD["SettingsDialog.kt & FloatingTimerPill.kt & ExpressiveSwitch.kt"]
         TH["themes.xml (#000000)"]
     end
 
-    subgraph Network["Network & Navigation Hygiene (RequestFilter.kt)"]
+    subgraph Network["Network & UA Hygiene (RequestFilter.kt)"]
+        UA["RequestFilter.buildDesktopUserAgent(rawUa)\nClean Desktop Chrome UA (Synced Chromium Version)"]
         RF["RequestFilter.shouldBlockSubresource()\nHost-Only Allowlist: mssdk* / verify* / *.ttwstatic.com"]
         BLK["Block Only Ads & Pure Telemetry\n(ads.tiktok.com, mon*.tiktokv.com, /api/ad/)"]
     end
 
     subgraph WebView["WebView Injected UI — TikTokScriptBuilder.kt (Zero backdrop-filter)"]
         DS["Document-Start Hook\n(#000000 early dark + fetch/XHR capture)"]
-        CSS["Pure Monochrome Dark CSS\n(:where() zero-specificity + :not(captcha/verify) guards)"]
-        JS["JS Runtime\n(FYP Grid Signature Diffing + Profile Sidebar Removal\n+ isAuthOrVerifyPresent() Early Return)"]
+        CSS["Pure Monochrome Dark CSS\n(:where() zero-specificity + Anti-Double-Navbar\n+ Search/Profile Sidebar Removal + :not(captcha/verify))"]
+        JS["JS Runtime\n(FYP/Following Harvester + hideTikTokBottomNav\n+ containsProfileContent & containsSearchContent\n+ enforceProfileMobileWidth & enforceSearchMobileWidth\n+ isAuthOrVerifyPresent() Early Return)"]
     end
 
+    MA --> UA
     MA --> RF
     RF --> BLK
     MA --> DS
@@ -52,234 +59,192 @@ flowchart TD
 3. **CSS Specificity Migration Guardrail (Zero-Specificity + Explicit Exclusions):**
    - Reset latar belakang gelap TikTok pada `forcePureDark` wajib mempertahankan `:where(...)` (spesifisitas `(0,0,0)`) dan mengecualikan baik shell FeurTok maupun modal verifikasi TikTok:
      `:not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"])`
-   - Aturan styling tombol, teks, dan SVG pada `html.feurtok-profile-page` & `html.feurtok-search-page` wajib mengecualikan kontainer verifikasi/captcha dan dilengkapi blok proteksi eksplisit agar modal puzzle tidak pernah terdistorsi atau terkena `grayscale(100%)`.
-4. **Batasan Etika & Keamanan Verifikasi:** FeurTok **TIDAK** membangun CAPTCHA solver, auto-clicker, auto-bypass, atau spoofing anti-bot. Seluruh perubahan murni berupa *legitimate WebView browser hygiene* dan menjaga modal verifikasi resmi TikTok tetap utuh apabila TikTok menampilkannya agar pengguna dapat menyelesaikannya secara langsung.
+   - Aturan penyembunyian bottom navbar (`footer`, `[class*="BottomNav"]`, `[class*="TabBar"]`, `[class*="FooterNav"]`) dan aturan styling tombol/teks/SVG pada `html.feurtok-profile-page` & `html.feurtok-search-page` wajib mengecualikan `#feurtok-yt-shell`, `#feurtok-watch-shell`, serta kontainer verifikasi/captcha.
+4. **Standar WebView Browser Hygiene & Batasan Etika Verifikasi:**
+   - FeurTok **TIDAK** membangun CAPTCHA solver, auto-clicker, auto-bypass, atau spoofing anti-bot.
+   - Seluruh 4 pilar WebView Browser Hygiene tetap ditegakkan: (1) pemisahan host-only allowlist security/integrity SDK (`mssdk*`, `verify*`, `*.ttwstatic.com`) dari telemetry blocklist, (2) persistensi cookie deterministik via `CookieManager.getInstance().flush()`, (3) sanitasi UA bersih tanpa `"; wv"`/`"Version/X.Y"` dengan versi Chromium sinkron perangkat (disesuaikan ke Desktop Chrome untuk kompatibilitas API Desktop Web TikTok), dan (4) isolasi modal auth/verifikasi dari injeksi DOM/CSS.
 
 ---
 
 ## 3. Architecture Decision Records (ADR)
 
-### ADR-001: Revert Android Native UI dari Apple Liquid Glass ke Pure Monochrome Dark Ringan
+### ADR-001 (v4.0): Strategi Clean Desktop Chrome User-Agent (`RequestFilter.buildDesktopUserAgent` & `MainActivity.kt`)
 
-- **Konteks:** Implementasi Apple Liquid Glass sebelumnya menambahkan `ZeroPaddingLayerDrawable` (3 lapis `GradientDrawable` per view + kalkulasi `brightenSlightly`/`darkenSlightly`), `applyWindowBlurIfSupported` (`FLAG_BLUR_BEHIND` / `blurBehindRadius`), `applySoftShadow` (`outlineSpotShadowColor`/`outlineAmbientShadowColor`), gradient ambient canvas, dan specular stroke pada `ExpressiveSwitch`. Hal ini meningkatkan overdraw dan beban rendering tanpa manfaat fungsional.
+- **Konteks:** Pada v0.1.6 (`proj-f1d27a24`), `MainActivity.configureWebView()` mengubah User-Agent menjadi Mobile Android Chrome UA (`RequestFilter.sanitizeUserAgent` yang mempertahankan token `Android ... Mobile`). Akibatnya, `www.tiktok.com` mengalihkan respons ke **TikTok Mobile Web (m-web)** yang:
+  1. Membatasi payload JSON `/api/recommend/item_list` & `/api/following/item_list` serta struktur DOM harvester FYP/Following.
+  2. Merender mobile bottom navigation bar sendiri tepat di atas `bottomNavBar` native FeurTok (**double navbar** di Search & Profile).
+  3. Membatasi halaman `/search` agar mendorong pengguna ke aplikasi native sehingga tidak dapat digunakan.
+  4. Menampilkan header `/@username` namun mengosongkan daftar video di bawahnya pada Mobile Web.
 - **Keputusan:**
-  1. **Palet Solid Pure Monochrome Dark (`MonochromeTokens.kt` & `themes.xml`):**
-
-     | Konstanta `MonochromeTokens` | Nilai ARGB | Hex | Penggunaan |
-     |---|---|---|---|
-     | `SURFACE` | `0xFF000000.toInt()` | `#000000` | Canvas utama, `topBar`, `bottomNavBar`, `searchBarContainer`, `webView`, `SettingsDialog` root, `themes.xml` `windowBackground`/`colorBackground` |
-     | `SURFACE_CONTAINER` | `0xFF121212.toInt()` | `#121212` | Connected list rows (`sealGroup`), modal cards, search input unfocused, tombol `Search` |
-     | `SURFACE_CONTAINER_HIGH` | `0xFF1E1E1E.toInt()` | `#1E1E1E` | Tombol `TONAL`, `Settings` pill, `FloatingTimerPill`, search input focused, `ExpressiveSwitch` track unchecked, leading glyph circle |
-     | `OUTLINE_VARIANT` | `0xFF2A2A2A.toInt()` | `#2A2A2A` | Hairline border `1dp` standar, divider `1px` top/bottom chrome |
-     | `OUTLINE` | `0xFF444444.toInt()` | `#444444` | Border tombol `OUTLINED`, fokus input, `FloatingTimerPill`, `ExpressiveSwitch` track unchecked |
-     | `ON_SURFACE` | `0xFFFFFFFF.toInt()` | `#FFFFFF` | Teks utama, headline, judul baris, ikon aktif |
-     | `ON_SURFACE_VARIANT` | `0xFFB3B3B3.toInt()` | `#B3B3B3` | Teks sekunder, ringkasan baris, tab tidak aktif, placeholder |
-     | `ON_SURFACE_MUTED` | `0xFF8E8E8E.toInt()` | `#8E8E8E` | Label non-kritis / radio unchecked (rasio kontras 5.7:1 di atas `#121212`, lulus WCAG AA) |
-     | `PRIMARY` | `0xFFFFFFFF.toInt()` | `#FFFFFF` | Tombol `FILLED`, tab aktif, `ExpressiveSwitch` checked track |
-     | `ON_PRIMARY` | `0xFF000000.toInt()` | `#000000` | Teks/ikon di atas `PRIMARY` |
-     | `RIPPLE` | `0x29FFFFFF` | `rgba(255,255,255,0.16)` | Touch ripple feedback |
-     | `SCRIM` | `0xCC000000.toInt()` | `rgba(0,0,0,0.80)` | Backdrop dimming modal/overlay |
-
-  2. **Eliminasi Simbol & API Berat (AC-02 & EC-03):**
-     - **Hapus sepenuhnya** dari `MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, dan `themes.xml`:
-       - `ZeroPaddingLayerDrawable`, `LayerDrawable`, `buildGlassLayerDrawable`, `brightenSlightly`, `darkenSlightly`
-       - `glassSurface`, `glassCardBackground`, `glassChromeBarBackground`, `ambientCanvasBackground`
-       - `applyWindowBlurIfSupported`, `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`
-       - `applySoftShadow`, `outlineSpotShadowColor`, `outlineAmbientShadowColor`, `SHADOW_SPOT`, `SHADOW_AMBIENT`
-       - Seluruh konstanta `GLASS_*`, `SURFACE_AMBIENT`, `CANVAS_DEEP`, dan literal `#080A0F` (termasuk di teks deskripsi `SettingsDialog.kt` dan copy `"Liquid Glass"` di `MainActivity.kt`)
-       - `specularPaint` / `specularRect` / `specularInset` di `ExpressiveSwitch.kt`
-  3. **Builder Ringan Single-Layer (API 26–35):**
-     - `roundedSurface(context, fillColor, topRadiusDp, bottomRadiusDp, strokeColor, strokeWidthDp)` -> 1 `GradientDrawable` solid (+ optional `1dp` stroke) dibungkus `RippleDrawable` bila clickable.
-     - `cardBackground(context, fillColor, radiusDp, strokeColor, strokeWidthDp)` -> 1 `GradientDrawable` solid non-ripple.
-     - `sealGroup(context, group, fillColor)` -> menerapkan `roundedSurface(..., strokeColor = OUTLINE_VARIANT, strokeWidthDp = 1f)` pada tiap baris dengan `CORNER_L_DP` luar, `CORNER_JOINT_DP` dalam, dan gap `ROW_GAP_DP`.
-     - `FloatingTimerPill` menggunakan `cardBackground(context, SURFACE_CONTAINER_HIGH, CORNER_FULL_DP, OUTLINE, 1f)` tanpa `applySoftShadow`.
-     - `themes.xml` menetapkan `windowBackground` = `#000000`, `colorBackground` = `#000000`, `textColorPrimary` = `#FFFFFF`, `textColorSecondary` = `#B3B3B3`.
-- **Trade-off:**
-  - *Pro:* Nol overdraw multi-layer, nol alokasi bitmap/blur window di GPU compositor, kompatibilitas identik API 26–35 tanpa percabangan versi blur, kontras maksimal WCAG AAA (`21:1` primary, `8.9:1` secondary di atas `#121212`).
-  - *Kontra:* Tampilan kembali flat/solid tanpa efek kedalaman kaca transparan (sesuai permintaan eksplisit pengguna).
-
----
-
-### ADR-002: Revert WebView Injected CSS ke Pure Monochrome Dark Ringan (Zero `backdrop-filter`)
-
-- **Konteks:** `TikTokScriptBuilder.buildCss()` menggunakan `backdrop-filter: blur(12px–28px) saturate(...)` pada lebih dari 12 selector (kartu FYP, chip, pagination bar, Watch View topbar/panels, kartu Search & Profile). Di Android Chromium WebView, setiap elemen `backdrop-filter` di dalam scroll container memaksa readback framebuffer GPU pada setiap frame scroll, menyebabkan frame drop berat.
-- **Keputusan:**
-  1. **Kontrak Token CSS Solid (`TikTokScriptBuilder.kt`):**
-     ```css
-     :root {
-       --ft-canvas: #000000;
-       --ft-surface: #121212;
-       --ft-surface-elevated: #1C1C1C;
-       --ft-surface-hover: #242424;
-       --ft-border: #2A2A2A;
-       --ft-border-strong: #444444;
-       --ft-text-primary: #FFFFFF;
-       --ft-text-secondary: #B3B3B3;
-       --ft-text-muted: #8E8E8E;
-       --ft-primary: #FFFFFF;
-       --ft-on-primary: #000000;
-     }
-     ```
-  2. **Eliminasi Total Efek Berat (AC-01 & EC-03):**
-     - Hapus **100%** kemunculan `backdrop-filter`, `-webkit-backdrop-filter`, blok `@supports not (...backdrop-filter...)`, `--ft-glass-*`, `--ft-canvas-ambient`, `radial-gradient`, multi-layer `box-shadow`, serta literal `#080A0F` (termasuk di `buildDocumentStartHookScript()` yang dikembalikan ke `background-color:#000000!important;color:#FFFFFF!important;` dan `--tux-colorBGPrimary: #000000 !important;`).
-     - `.ft-skel-card` menggunakan solid `background: var(--ft-surface); border: 1px solid var(--ft-border);`.
-     - Pertahankan `:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }` untuk aksesibilitas.
-  3. **Matriks Kontras WCAG AA/AAA (EC-04):**
-     - `#FFFFFF` di atas `#000000` (`21.0:1`), `#121212` (`18.7:1`), `#1C1C1C` (`17.1:1`), `#1E1E1E` (`16.6:1`) -> AAA.
-     - `#B3B3B3` di atas `#000000` (`10.0:1`), `#121212` (`8.9:1`), `#1C1C1C` (`8.1:1`), `#1E1E1E` (`7.9:1`) -> AAA.
-     - `#8E8E8E` di atas `#121212` (`5.7:1`) -> AA (>= 4.5:1).
-     - `#000000` di atas `#FFFFFF` (`21.0:1`) -> AAA.
-  4. **Zero Functional Regression (FR-06 & AC-06):**
-     - Pertahankan utuh Two-Layer Profile Sidebar removal (`containsProfileContent`, `hideLeftSidebarElement`, `[data-e2e="nav-sidebar"]`, `[data-e2e="side-nav"]`, `[class*="SideNav"]`, `[class*="Sider"]`, `[class*="LeftBar"]`, `html.feurtok-profile-page aside:not(.ft-watch-aside)`, `html.feurtok-profile-page nav:not([role="tablist"])`, `grid-template-columns: repeat(3, minmax(0, 1fr)) !important;`, `window.getComputedStyle`).
-     - Pertahankan utuh FYP Scroll-Lock Fix (`lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `v.removeAttribute('src')`, `ensureShellScrollable`, `touch-action: pan-y !important;`, `overscroll-behavior-y: contain !important;`, `height: 100% !important;`, `requestAnimationFrame`).
-- **Trade-off:**
-  - *Pro:* GPU WebView hanya melakukan rasterisasi layer solid tanpa readback blur; scrolling FYP, perpindahan tab, dan Watch View jauh lebih ringan dan hemat baterai.
-  - *Kontra:* Tidak ada efek frosted blur saat kartu meluncur di bawah sticky topbar (digantikan batas solid `#2A2A2A`).
-
----
-
-### ADR-003: Host-Only Security & Verification SDK Allowlist di `RequestFilter.kt`
-
-- **Konteks:** `RequestFilter.TELEMETRY_HOSTS` sebelumnya memasukkan `"mssdk-va.tiktokv.com"`. Saat `blockTelemetry = true` (default ON), permintaan SDK integritas web TikTok (`mssdk`) dibatalkan dengan HTTP `204`, sehingga halaman profil (`/@username`, `/api/post/item_list`) kehilangan token integritas sesi (`msToken` / signature) dan langsung menantang pengguna dengan puzzle verifikasi. Selain itu, domain verifikasi dan aset statis resmi (`verify*.tiktok.com`, `verify*.tiktokv.com`, `*.ttwstatic.com`) belum di-allowlist secara eksplisit.
-- **Keputusan:**
-  1. **Hapus `mssdk-va.tiktokv.com`** dari `TELEMETRY_HOSTS` (pastikan tidak ada satu pun host `mssdk*` di `TELEMETRY_HOSTS` maupun `AD_HOSTS`).
-  2. **Tambahkan fungsi publik host-only `isSecurityOrVerificationHost(host: String): Boolean`** di `RequestFilter.kt` dan panggil di awal `isAuthOrMediaHost(host)`:
+  1. **Tambahkan Konstanta & Pure Function di `RequestFilter.kt`:**
      ```kotlin
-     fun isSecurityOrVerificationHost(host: String): Boolean {
-         val h = host.lowercase()
-         return h == "ttwstatic.com" ||
-             h.endsWith(".ttwstatic.com") ||
-             ((h == "mssdk.tiktokv.com" || h == "mssdk.tiktok.com" ||
-                 h.startsWith("mssdk-") || h.startsWith("mssdk.")) &&
-                 (h.endsWith(".tiktokv.com") || h.endsWith(".tiktok.com"))) ||
-             ((h == "verify.tiktok.com" || h == "verify.tiktokv.com" ||
-                 h.startsWith("verify-") || h.startsWith("verify.")) &&
-                 (h.endsWith(".tiktok.com") || h.endsWith(".tiktokv.com")))
+     const val FALLBACK_DESKTOP_USER_AGENT =
+         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+     private val CHROME_VERSION_REGEX = Regex("""\bChrome/(\d+(?:\.\d+){1,3})\b""", RegexOption.IGNORE_CASE)
+
+     /**
+      * Builds a clean Desktop Chrome User-Agent synchronized with the device WebView's
+      * actual Chromium version (stripped of `; wv`, `Version/X.Y`, `Android`, and `Mobile`)
+      * so www.tiktok.com serves the full Desktop Web App (FYP/Following JSON feeds,
+      * interactive Search, full Profile video grid, and no mobile bottom navbar).
+      */
+     fun buildDesktopUserAgent(rawUa: String?): String {
+         val chromeVersion = rawUa
+             ?.let { CHROME_VERSION_REGEX.find(it)?.groupValues?.getOrNull(1) }
+             ?.takeIf { it.isNotBlank() }
+         return if (chromeVersion != null) {
+             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVersion Safari/537.36"
+         } else {
+             FALLBACK_DESKTOP_USER_AGENT
+         }
      }
      ```
-  3. **Keamanan Host-Only (EC-01):** Pemeriksaan allowlist **HANYA** mengevaluasi `uri.host` yang sudah di-lowercase, **TIDAK PERNAH** mengevaluasi `path` atau `query`. Akibatnya:
-     - `https://mssdk-va.tiktokv.com/web/report` -> `false` (diizinkan)
-     - `https://mssdk-sg.tiktokv.com/web/common` -> `false` (diizinkan)
-     - `https://verify.tiktok.com/captcha/get` -> `false` (diizinkan)
-     - `https://verify-sg.tiktokv.com/captcha/verify` -> `false` (diizinkan)
-     - `https://sf16-website-login.neutral.ttwstatic.com/obj/tiktok-web-login-static/verify.js` -> `false` (diizinkan)
-     - `https://ads.tiktok.com/?ref=mssdk` -> `true` (tetap diblokir oleh `AD_HOSTS`)
-     - `https://mon-va.tiktokv.com/verify` -> `true` (tetap diblokir oleh `TELEMETRY_HOSTS`)
-     - `https://ads-verify.tiktok.com/api/ad/fetch` -> `true` (tetap diblokir karena prefix host bukan `verify.`/`verify-`)
-  4. **Navigasi Internal Verifikasi (`MainActivity.kt`):** Pada `shouldOverrideUrlLoading`, tambahkan `&& !RequestFilter.isSecurityOrVerificationHost(host)` bersama `isTikTokHost(host)` dan `isAuthHost(host)` agar redirect halaman verifikasi pada `verify*.tiktokv.com` tidak dilempar ke browser eksternal.
+  2. **Pertahankan `FALLBACK_MOBILE_USER_AGENT` dan `sanitizeUserAgent(rawUa: String?): String`** di `RequestFilter.kt` untuk kompatibilitas backward pada helper/test yang mungkin masih merujuknya, sementara jalur aktif WebView menggunakan `buildDesktopUserAgent`.
+  3. **Perbarui `MainActivity.configureWebView()`:**
+     ```kotlin
+     val rawUa = try {
+         WebSettings.getDefaultUserAgent(this)
+     } catch (_: Throwable) {
+         settings.userAgentString
+     }
+     settings.userAgentString = RequestFilter.buildDesktopUserAgent(rawUa)
+     ```
+  4. **Jaminan Keamanan & Edge Case (AC-01 & EC-01):**
+     - Bila `rawUa` valid dari Android WebView (mis. `...; wv) ... Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36`), hasilnya adalah:
+       `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Safari/537.36`.
+     - Bila `rawUa` `null`, kosong, tidak valid, tanpa token `Chrome/`, atau `WebSettings.getDefaultUserAgent(this)` melempar exception, jatuh aman ke `FALLBACK_DESKTOP_USER_AGENT`.
+     - Hasil akhir dijamin **tidak pernah** mengandung `"; wv"`, `"Version/"`, `"Android"`, atau `"Mobile"`.
 - **Trade-off:**
-  - *Pro:* Mengizinkan sesi web TikTok memperoleh token integritas & aset verifikasi resmi tanpa melemahkan pemblokiran iklan (`ads.tiktok.com`, `/api/ad/`, `doubleclick.net`) maupun telemetry murni (`mon*.tiktokv.com`, `log*.tiktokv.com`, `mcs*.tiktokv.com`, `/monitor_web/`, `google-analytics.com`).
-  - *Kontra:* Endpoint `mssdk*.tiktokv.com` tidak lagi diblokir oleh toggle `blockTelemetry` (trade-off yang memang diperlukan agar halaman profil berfungsi normal).
+  - *Pro:* Memulihkan 100% fungsionalitas v0.1.5 (FYP/Following grid, Search interaktif, Profile grid 3 kolom lengkap, tanpa mobile bottom navbar) dengan versi Chromium selalu sinkron perangkat (tidak usang) dan tetap dipasangkan dengan 3 pilar hygiene v0.1.6 (`mssdk*`/`verify*`/`*.ttwstatic.com` allowlist, `CookieManager.flush()`, dan proteksi penuh modal verifikasi puzzle).
+  - *Kontra:* Server TikTok menyajikan left sidebar desktop pada halaman Profile & Search; diatasi secara tuntas oleh Two-Layer Sidebar Removal CSS + JS di ADR-003.
 
 ---
 
-### ADR-004: WebView Browser Hygiene — Persistensi Cookie (`CookieManager.flush`) & Konsistensi User-Agent (`MainActivity.kt`)
+### ADR-002 (v4.0): Defense-in-Depth Anti-Double-Navbar (CSS + JS `hideTikTokBottomNav()`)
 
-- **Konteks:**
-  1. `MainActivity.kt` sebelumnya tidak pernah memanggil `CookieManager.getInstance().flush()`, sehingga cookie sesi dan verifikasi (`s_v_web_id`, `ttwid`, `msToken`, `verify_fp`) bisa hilang saat aplikasi berpindah ke background atau ditutup, memicu tantangan verifikasi berulang.
-  2. `MainActivity.kt` sebelumnya meng-hardcode User-Agent desktop Linux `X11; Linux x86_64 ... Chrome/131.0.0.0`, menciptakan ketidakcocokan tajam terhadap runtime Android Chromium WebView sesungguhnya (`Sec-CH-UA-Platform: "Android"`, `Sec-CH-UA-Mobile: ?1`, versi Chromium aktual perangkat, layar sentuh, dan viewport 360–430px).
-- **Keputusan:**
-  1. **Persistensi Cookie Deterministik (`MainActivity.kt`):**
-     - Tambahkan helper aman:
-       ```kotlin
-       private fun flushWebViewCookies() {
-           try {
-               CookieManager.getInstance().flush()
-           } catch (_: Throwable) {
-               // Abaikan bila WebView provider belum siap pada edge device.
-           }
-       }
-       ```
-     - Panggil `flushWebViewCookies()` pada:
-       1. `WebViewClient.onPageFinished(view, url)` — menyimpan cookie segera setelah halaman/profil/verifikasi selesai dimuat.
-       2. `MainActivity.onPause()` — memastikan cookie dari navigasi SPA atau penyelesaian verifikasi interaktif selalu tertulis ke disk sebelum app ke background.
-  2. **Sanitized Native Android Chrome User-Agent (`RequestFilter.sanitizeUserAgent` + `MainActivity.kt`):**
-     - Daripada meng-hardcode UA desktop Linux yang bertentangan dengan perangkat Android, gunakan UA default Chromium WebView perangkat (`WebSettings.getDefaultUserAgent(this)`) lalu bersihkan **hanya** penanda embedded WebView (`"; wv"` dan `"Version/X.Y"`) melalui pure function `RequestFilter.sanitizeUserAgent(rawUa: String?): String`:
-       ```kotlin
-       const val FALLBACK_MOBILE_USER_AGENT =
-           "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-
-       fun sanitizeUserAgent(rawUa: String?): String {
-           val cleaned = rawUa
-               ?.replace(Regex(";\\s*wv\\b", RegexOption.IGNORE_CASE), "")
-               ?.replace(Regex("\\bVersion/\\d+(?:\\.\\d+)*\\s*", RegexOption.IGNORE_CASE), "")
-               ?.replace(Regex("\\s{2,}"), " ")
-               ?.trim()
-               .orEmpty()
-           return if (cleaned.isNotBlank() && cleaned.contains("Mozilla/")) {
-               cleaned
-           } else {
-               FALLBACK_MOBILE_USER_AGENT
-           }
-       }
-       ```
-     - Di `MainActivity.configureWebView()`:
-       ```kotlin
-       val rawUa = try {
-           WebSettings.getDefaultUserAgent(this)
-       } catch (_: Throwable) {
-           settings.userAgentString
-       }
-       settings.userAgentString = RequestFilter.sanitizeUserAgent(rawUa)
-       ```
-     - **EC-05 Guard:** Bila `WebSettings.getDefaultUserAgent(this)` melempar exception atau menghasilkan string kosong/tidak valid, fallback `FALLBACK_MOBILE_USER_AGENT` digunakan tanpa crash dan tanpa `"; wv"`.
-- **Trade-off (Mobile Chrome UA vs Desktop Linux UA):**
-  - *Pro:* HTTP `User-Agent`, `Sec-CH-UA` Client Hints, versi engine Chromium perangkat, dimensi viewport mobile, dan fitur touch 100% konsisten (standar *browser hygiene*, bukan spoofing); halaman profil TikTok juga secara alami merender layout mobile yang lebih rapi; `TikTokScriptBuilder` tetap menangkap JSON feed melalui hook `fetch`/`XHR`, SSR hydration (`__UNIVERSAL_DATA_FOR_REHYDRATION__`), React Fiber/DOM fallback, serta menyembunyikan prompt "Open in App" (`hideOpenAppPrompts`).
-  - *Kontra:* Jika TikTok menyajikan banner "Open in App" tambahan pada mobile UA, `hideOpenAppPrompts()` menangani penyembunyiannya; bila perangkat tablet/landscape tetap menerima layout desktop, Two-Layer Profile Sidebar removal tetap aktif sebagai *defense-in-depth*.
-
----
-
-### ADR-005: Proteksi Modal Verifikasi Puzzle pada `TikTokScriptBuilder.kt`
-
-- **Konteks:** Ketika TikTok menampilkan modal verifikasi puzzle putar di atas halaman profil (`/@username`), terdapat tiga potensi gangguan di `TikTokScriptBuilder.kt`:
-  1. `enforceProfileMobileWidth()` tidak memeriksa `isAuthOrVerifyPresent()` di awal fungsi, sehingga saat modal aktif fungsi tersebut tetap berjalan setiap 1.1 detik dan dapat menimpa `width`, `max-width`, atau `transform` (`translateX >= 100` -> `transform: none !important`).
-  2. `isAuthOrVerifyPresent()` belum menyertakan `[id*="captcha"]`, `[class*="captcha"]`, dan `[class*="secsdk-captcha"]`.
-  3. Aturan CSS global profil (`html.feurtok-profile-page *`, `html.feurtok-profile-page button:not([class*="ft-"])`, `html.feurtok-profile-page svg { filter: grayscale(100%) !important; }`) dapat mengubah ukuran elemen puzzle, membulatkan tombol kontrol captcha, atau menghilangkan warna gambar puzzle.
-- **Keputusan:**
-  1. **Deteksi Komprehensif Modal Verifikasi (`isAuthOrVerifyPresent()`):**
-     - Gunakan selector khusus kontainer modal/iframe verifikasi (sengaja **tidak** menggunakan `[class*="verify"]` polos pada deteksi boolean JS agar tidak false-positive pada badge centang biru profil kreator terverifikasi):
+- **Konteks:** Meskipun Desktop Chrome UA menghilangkan mobile bottom navbar secara default, TikTok dapat tetap merender footer/bottom tabbar responsif pada viewport ponsel (360–430px) atau saat pengguna mengakses rute tertentu. Diperlukan proteksi dua lapis agar pengguna **tidak pernah** melihat dua bottom navbar (TikTok + native FeurTok `bottomNavBar`).
+- **Keputusan (`TikTokScriptBuilder.kt`):**
+  1. **Lapisan 1 — CSS Universal & Page-Scoped Bottom-Nav Hiding:**
+     Perluas blok penyembunyian universal di `buildCss()` untuk mencakup seluruh varian selector bottom navbar TikTok (dengan pengecualian shell FeurTok & modal verifikasi):
+     ```css
+     [data-e2e="bottom-nav"],
+     [class*="BottomNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+     [class*="DivBottomNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+     [class*="TabBar"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+     [class*="FooterNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+     html.feurtok-search-page footer:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *):not(#tiktok-verify-ele):not(.captcha_verify_container):not([class*="secsdk-captcha"]),
+     html.feurtok-profile-page footer:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *):not(#tiktok-verify-ele):not(.captcha_verify_container):not([class*="secsdk-captcha"]) {
+       display: none !important;
+     }
+     ```
+  2. **Lapisan 2 — JS Geometric & Semantic Guard (`hideTikTokBottomNav()`):**
+     - Tambahkan fungsi `hideTikTokBottomNav()` di `buildInjectionScript()` dan panggil pada `window.__feurtokSweep()`, `MutationObserver`, dan `setInterval(..., 1100)`.
+     - Spesifikasi algoritma `hideTikTokBottomNav()`:
        ```js
-       const VERIFY_MODAL_SELECTOR =
-         '#tiktok-verify-ele, .captcha_verify_container, [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], iframe[src*="captcha"], iframe[src*="verify"]';
-       ```
-     - Pastikan `isAuthOrVerifyPresent()` mengembalikan `true` untuk rute auth (`/login`, `/signup`, `/passport`) atau bila `document.querySelector(VERIFY_MODAL_SELECTOR)` ditemukan di DOM.
-  2. **Early Return Wajib di `enforceProfileMobileWidth()` & Guard Helper DOM (AC-05, EC-02):**
-     - Baris pertama `enforceProfileMobileWidth()`:
-       ```js
-       if (!isProfileRoute(location.pathname)) return;
-       if (isAuthOrVerifyPresent()) return;
-       ```
-     - Di `hideLeftSidebarElement(el)` dan `hideOpenAppPrompts()`: lewati elemen bila `el.closest(VERIFY_MODAL_SELECTOR)` bernilai truthy.
-  3. **Proteksi CSS Modal Verifikasi (`buildCss`):**
-     - Pada `html.feurtok-shell-open body > ...`, tambahkan eksklusi `:not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"])` agar portal verifikasi tidak pernah tersembunyi di transisi tick.
-     - Pada aturan `html.feurtok-profile-page *`, `html.feurtok-profile-page button`, `html.feurtok-search-page button`, `html.feurtok-profile-page svg`, dan `html.feurtok-search-page svg`, tambahkan eksklusi `:not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"])`.
-     - Tambahkan blok proteksi eksplisit di akhir aturan halaman profil/search:
-       ```css
-       #tiktok-verify-ele,
-       .captcha_verify_container,
-       [id*="captcha"],
-       [class*="captcha"],
-       [class*="secsdk-captcha"] {
-         max-width: none !important;
+       function hideTikTokBottomNav() {
+         if (isAuthOrVerifyPresent()) return;
+         try {
+           const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+           const vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+           if (!vw || !vh) return;
+           const candidates = document.querySelectorAll(
+             '[data-e2e="bottom-nav"], [class*="BottomNav"], [class*="DivBottomNav"], [class*="TabBar"], [class*="FooterNav"], nav, footer, [role="navigation"], body > div, #app > div, #app > div > div'
+           );
+           for (let i = 0; i < candidates.length; i++) {
+             const el = candidates[i];
+             if (!el || el === document.body || el === document.documentElement || el.id === 'app') continue;
+             if (el.id === 'feurtok-yt-shell' || el.id === 'feurtok-watch-shell') continue;
+             if (el.closest && el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+             if (el.matches && el.matches(VERIFY_MODAL_SELECTOR)) continue;
+             if (el.closest && el.closest(VERIFY_MODAL_SELECTOR)) continue;
+             if (el.getAttribute('data-feurtok-hidden') === '1') continue;
+             if (containsProfileContent(el) || containsSearchContent(el)) continue;
+
+             const cs = window.getComputedStyle(el);
+             if (cs.display === 'none') continue;
+             if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+
+             const rect = el.getBoundingClientRect();
+             if (rect.height > 0 && rect.height <= 110 && rect.bottom >= vh - 8 && rect.width >= vw * 0.6) {
+               el.setAttribute('data-feurtok-hidden', '1');
+               el.style.setProperty('display', 'none', 'important');
+               el.style.setProperty('height', '0px', 'important');
+             }
+           }
+         } catch (_) {}
        }
-       #tiktok-verify-ele *,
-       .captcha_verify_container *,
-       [id*="captcha"] *,
-       [class*="captcha"] *,
-       [class*="secsdk-captcha"] * {
-         filter: none !important;
-       }
        ```
-       dan jangan pernah menimpa `transform`, `background`, atau `border-radius` di dalam kontainer tersebut (gunakan `:where(...)` + `:not(...)` pada aturan tombol profil sehingga styling asli tombol/slider captcha menang secara alami).
+     - **Jaminan Zero False-Positive (EC-02):** Kriteria `position: fixed|sticky`, `rect.bottom >= vh - 8`, `rect.height <= 110`, dan `rect.width >= vw * 0.6` ditambah guard eksplisit `containsProfileContent(el)`, `containsSearchContent(el)`, `#feurtok-yt-shell`, `#feurtok-watch-shell`, dan `VERIFY_MODAL_SELECTOR` menjamin grid video profil, daftar hasil search, shell FeurTok, dan modal captcha tidak pernah disembunyikan.
 - **Trade-off:**
-  - *Pro:* Modal puzzle verifikasi TikTok tampil utuh, berwarna penuh, dan interaktif 100% apabila TikTok menampilkannya; sekaligus tidak pernah memicu false-positive pada badge verifikasi kreator.
-  - *Kontra:* Menambah sedikit kompleksitas selector CSS pada `buildCss()`, terkelola bersih melalui konstanta/blok terstruktur.
+  - *Pro:* Kebal terhadap pergantian nama class hashed TikTok di masa depan; memastikan hanya `bottomNavBar` native FeurTok yang tampil di bawah layar.
+  - *Kontra:* Menambah satu sweep ringan pada selector terbatas di `window.__feurtokSweep` & interval 1.1 detik (di-skip cepat bagi elemen yang sudah ditandai `data-feurtok-hidden="1"`).
 
 ---
 
-### ADR-006: Pelestarian Arsitektur CI/CD 2-Job & Kebijakan Concurrency/Permissions
+### ADR-003 (v4.0): Proteksi Konten Profile & Search serta Pembersihan Sidebar Halaman Search (`TikTokScriptBuilder.kt`)
 
-- **Konteks:** Pipeline `.github/workflows/build.yml` dan `.github/workflows/release.yml` (serta skrip `.github/scripts/resolve_release.py`, `.github/scripts/generate_changelog.py`, dan `.github/release.yml`) sudah stabil dan teruji 100% oleh static contract tests + DAG validator `needs`. Sesuai Non-Goal PRD v3.0, kedua workflow tidak diubah; seluruh perubahan kode Android v3.0 wajib tetap lulus seluruh kontrak CI/CD serta kontrak downstream `UpdateChecker.kt` (SemVer ketat `vX.Y.Z` & batas pratinjau 400 karakter).
+- **Konteks:** Dengan kembalinya Desktop Web TikTok, halaman Search (`/search`) dan Profile (`/@username`) sama-sama menyajikan left sidebar desktop (~240px) dan kontainer konten utama yang perlu dilindungi dari pembersih navigasi agar grid video profil & hasil pencarian tampil utuh 100% di layar ponsel.
+- **Keputusan (`TikTokScriptBuilder.kt`):**
+  1. **Perkuat `containsProfileContent(el)`:**
+     Pastikan selector mencakup eksplisit `[data-e2e="user-post-item"]` di samping `[data-e2e="user-post-item-list"]`, `[data-e2e="user-liked-item-list"]`, `[data-e2e="favorites-item-list"]`, `[data-e2e="user-repost-item-list"]`, `[data-e2e="user-title"]`, `[data-e2e="user-avatar"]`, dan `#main-content-others_homepage`.
+  2. **Tambahkan `containsSearchContent(el)`:**
+     ```js
+     function containsSearchContent(el) {
+       if (!el) return false;
+       const sel = '[data-e2e="search_top-item-list"], [data-e2e="search-video-item-list"], [data-e2e="search-user-item"], #main-content-general_search, #main-content-search_video, #main-content-search_user';
+       if (el.matches && el.matches(sel)) return true;
+       return !!(el.querySelector && el.querySelector(sel));
+     }
+     ```
+  3. **Proteksi Terpadu di `hideLeftSidebarElement(el)`:**
+     Perbarui guard dari `if (containsProfileContent(el)) return;` menjadi `if (containsProfileContent(el) || containsSearchContent(el)) return;` sehingga elemen pencarian tidak pernah terhapus.
+  4. **Pembersihan Sidebar Kiri & Full-Width Responsive Layout di Halaman Search:**
+     - **CSS (`buildCss()`):**
+       - Tambahkan selector sidebar Search sejajar dengan aturan Profile:
+         - `html.feurtok-search-page aside:not(.ft-watch-aside)`
+         - `html.feurtok-search-page nav:not([role="tablist"])`
+         - `html.feurtok-search-page [role="navigation"]:not([role="tablist"])`
+       - Pastikan `#main-content-general_search`, `#main-content-search_video`, `#main-content-search_user`, dan `html.feurtok-search-page [class*="DivSearchWrapper"]` memiliki `width: 100% !important; max-width: 100% !important; min-width: 0 !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important;`.
+       - Pertahankan grid 2 kolom hasil pencarian (`[data-e2e="search_top-item-list"]`, `[data-e2e="search-video-item-list"]`) dan grid 3 kolom video profil (`[data-e2e="user-post-item-list"]`, `[data-e2e="user-liked-item-list"]`, `[data-e2e="favorites-item-list"]`, `[data-e2e="user-repost-item-list"]`).
+     - **JS (`enforceSearchMobileWidth()`):**
+       - Pertahankan `enforceProfileMobileWidth()` **utuh** (termasuk `if (!isProfileRoute(location.pathname)) return;` diikuti `if (isAuthOrVerifyPresent()) return;` demi zero regression).
+       - Tambahkan fungsi terpisah `enforceSearchMobileWidth()` (dipanggil di `window.__feurtokSweep()` dan `setInterval(..., 1100)`) yang diawali:
+         ```js
+         if (!isSearchRoute(location.pathname)) return;
+         if (isAuthOrVerifyPresent()) return;
+         ```
+         lalu menyembunyikan left sidebar desktop (anchor-based & geometric rail, menggunakan `hideLeftSidebarElement`) serta menormalisasi `margin-left`, `padding-left`, `grid-template-columns`, dan `min-width` pada kontainer Search (`#main-content-general_search`, `#main-content-search_video`, `#main-content-search_user`, `[class*="DivSearchWrapper"]`, `#app`, `main`) ke lebar ponsel 100%.
+- **Trade-off:**
+  - *Pro:* Halaman Search responsif penuh di layar ponsel (tidak terhimpit sidebar 240px), tombol/tab Search tetap interaktif, dan seluruh video Profile maupun hasil Search dilindungi dari false-positive cleanup.
+  - *Kontra:* Sedikit duplikasi pola normalisasi antara `enforceProfileMobileWidth()` dan `enforceSearchMobileWidth()`; dapat berbagi helper kecil jika diperlukan tanpa mengubah signature/guard `enforceProfileMobileWidth()`.
+
+---
+
+### ADR-004 (v4.0): Pelestarian 100% Peningkatan v0.1.6 (Pure Monochrome Dark, WebView Hygiene, Verification Protection & FYP Harvester/Scroll-Lock)
+
+Seluruh keputusan arsitektur positif dari v3.0 (`proj-f1d27a24`) **dipertahankan 100%** tanpa regresi:
+
+1. **Pure Monochrome Dark Solid 60fps (Android Native UI & WebView CSS):**
+   - Palet solid `#000000` (canvas), `#121212` (surface), `#1C1C1C`/`#1E1E1E` (elevated), `#2A2A2A`/`#444444` (border), `#FFFFFF` (primary/on-surface), `#B3B3B3` (secondary), `#8E8E8E` (muted) dengan seluruh rasio kontras WCAG AA >= 4.5:1.
+   - Zero `backdrop-filter`, zero `-webkit-backdrop-filter`, zero `FLAG_BLUR_BEHIND`, zero `blurBehindRadius`, zero `setBackgroundBlurRadius`, zero `ZeroPaddingLayerDrawable`, zero `outlineSpotShadowColor`, zero `#080A0F`, zero `--ft-glass-`.
+2. **Host-Only Security & Verification SDK Allowlist (`RequestFilter.kt`):**
+   - `mssdk*` tetap **tidak ada** di `TELEMETRY_HOSTS` maupun `AD_HOSTS`.
+   - `isSecurityOrVerificationHost(host: String)` tetap host-only (tidak pernah memeriksa path/query — aman terhadap EC-03 spoofing seperti `https://ads.tiktok.com/?ref=mssdk` atau `https://mon-va.tiktokv.com/verify`) dan mengizinkan `mssdk*.tiktokv.com`, `mssdk*.tiktok.com`, `verify*.tiktok.com`, `verify*.tiktokv.com`, serta `*.ttwstatic.com`.
+   - `MainActivity.shouldOverrideUrlLoading` tetap menjaga navigasi host verifikasi tetap berada di dalam WebView (`!RequestFilter.isSecurityOrVerificationHost(host)`).
+3. **Persistensi Cookie Deterministik (`MainActivity.kt`):**
+   - `flushWebViewCookies()` (dibungkus `try/catch` atas `CookieManager.getInstance().flush()`) tetap dipanggil pada `onPageFinished` dan `onPause`.
+4. **Proteksi Modal Verifikasi Puzzle (`TikTokScriptBuilder.kt`):**
+   - `VERIFY_MODAL_SELECTOR` tetap mengecualikan bare `[class*="verify"]` agar tidak false-positive pada badge verifikasi kreator, dan mencakup `#tiktok-verify-ele`, `.captcha_verify_container`, `[id*="captcha"]`, `[class*="captcha"]`, `[class*="secsdk-captcha"]`, `iframe[src*="captcha"]`, `iframe[src*="verify"]`.
+   - `enforceProfileMobileWidth()`, `enforceSearchMobileWidth()`, dan `hideTikTokBottomNav()` melakukan early-return saat `isAuthOrVerifyPresent()` aktif; `hideLeftSidebarElement()` & `hideOpenAppPrompts()` melewati elemen di dalam `VERIFY_MODAL_SELECTOR`; blok CSS profil mempertahankan `max-width: none !important;` dan `filter: none !important;` pada kontainer verifikasi.
+5. **Harvester FYP/Following & FYP Scroll-Lock Fix (`TikTokScriptBuilder.kt`):**
+   - Mempertahankan `isCapturableUrl` (`/api/recommend/item_list`, `/api/following/item_list`, `/api/post/item_list`, `/api/search/`), `__UNIVERSAL_DATA_FOR_REHYDRATION__`, `extractFromReactFiber`, `harvestDomFallback`, serta `lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `v.removeAttribute('src')`, `ensureShellScrollable`, `touch-action: pan-y !important;`, `overscroll-behavior-y: contain !important;`, `height: 100% !important;`, dan `requestAnimationFrame`.
+
+---
+
+### ADR-005 (v4.0): Pelestarian Arsitektur CI/CD 2-Job, Matriks Concurrency & Per-Job Permissions
+
+- **Konteks:** Pipeline `.github/workflows/build.yml` dan `.github/workflows/release.yml` (serta `.github/scripts/resolve_release.py`, `.github/scripts/generate_changelog.py`, `.github/release.yml`) sudah stabil dan teruji 100% oleh static contract tests + DAG validator `needs`. Sesuai Non-Goal PRD v4.0, kedua workflow tidak diubah; seluruh perubahan kode Android v4.0 wajib tetap lulus seluruh kontrak CI/CD serta kontrak downstream `UpdateChecker.kt` (SemVer ketat `vX.Y.Z` & batas pratinjau 400 karakter).
 - **Matriks Concurrency & Per-Job Permissions Seluruh Workflow (Tersinkronisasi 1:1 dengan Implementasi Final):**
 
   | Workflow | Trigger | Kebijakan `concurrency` | Top-Level `permissions` | Per-Job `permissions` & `needs` | Catatan Verifikasi |
@@ -291,56 +256,52 @@ flowchart TD
 
 ---
 
-## 4. Parallel File Ownership Matrix (`proj-f1d27a24`)
+## 4. Parallel File Ownership Matrix (`proj-9781b37d`)
 
 Pemisahan kepemilikan file ketat agar `mobile` (TASK-02) dan `frontend` (TASK-03) bekerja 100% paralel tanpa merge conflict:
 
 | Task | Role | File yang Dimiliki (Exclusive Write) | Aturan & Batasan |
 |---|---|---|---|
-| **TASK-01** | `architect` | `ARCHITECTURE.md`, `docs/ARCHITECTURE.md` | Sumber kebenaran kontrak arsitektur, token, hygiene WebView, dan review gates. |
-| **TASK-02** | `mobile` | `app/src/main/java/com/feurtok/app/ui/MonochromeTokens.kt`, `app/src/main/java/com/feurtok/app/MainActivity.kt`, `app/src/main/java/com/feurtok/app/ui/SettingsDialog.kt`, `app/src/main/java/com/feurtok/app/ui/FloatingTimerPill.kt`, `app/src/main/java/com/feurtok/app/ui/ExpressiveSwitch.kt`, `app/src/main/res/values/themes.xml`, `app/src/main/java/com/feurtok/app/core/RequestFilter.kt`, `app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` | Dilarang mengedit `TikTokScriptBuilder.kt`, `docs/DESIGN.md`, `tests/*`, atau `.github/workflows/*`. Unit test `RequestFilterAndScriptTest.kt` mengacu tepat pada kontrak token & guard di ADR-002..005. |
-| **TASK-03** | `frontend` | `app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt`, `docs/DESIGN.md` | Dilarang mengedit file Native UI, `RequestFilter.kt`, `RequestFilterAndScriptTest.kt`, `tests/*`, atau `.github/workflows/*`. Wajib memenuhi kontrak token & guard di ADR-002 & ADR-005 secara persis. |
-| **TASK-04** | `qa-tester` | `tests/test_qa_contracts.py`, `docs/qa/QA_REPORT_MONOCHROME_AND_VERIFY_FIX.md` | Dilarang mengubah kode produksi; pertahankan 100% test CI/CD lama dan tambahkan suite kontrak v3.0 (AC-01..AC-07, EC-01..EC-06). |
-| **TASK-05** | `devops` | `docs/devops/DEPLOYMENT_LOG.md` *(verifikasi read-only atas `tests/test_devops_contracts.py`, `.github/workflows/build.yml`, `.github/workflows/release.yml`)* | Pastikan seluruh `python3 -m unittest discover -s tests -v` lulus 100% dan dokumentasikan instruksi handoff manual Gradle/git/device test. |
-| **Locked (Read-Only)** | — | `app/build.gradle.kts`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `app/src/main/java/com/feurtok/app/web/FeurWebView.kt`, `app/src/main/java/com/feurtok/app/update/UpdateChecker.kt`, `.github/workflows/*`, `.github/scripts/*`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD v3.0). |
+| **TASK-01** | `architect` | `ARCHITECTURE.md`, `docs/ARCHITECTURE.md` | Sumber kebenaran kontrak arsitektur v4.0, strategi Desktop Chrome UA, defense-in-depth anti-double-navbar, proteksi Profile/Search, dan review gates. |
+| **TASK-02** | `mobile` | `app/src/main/java/com/feurtok/app/core/RequestFilter.kt`, `app/src/main/java/com/feurtok/app/MainActivity.kt`, `app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` | Dilarang mengedit `TikTokScriptBuilder.kt`, `docs/DESIGN.md`, file UI Monochrome lainnya, `tests/*`, atau `.github/workflows/*`. Unit test `RequestFilterAndScriptTest.kt` mengacu tepat pada kontrak ADR-001..004. |
+| **TASK-03** | `frontend` | `app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt`, `docs/DESIGN.md` | Dilarang mengedit `RequestFilter.kt`, `MainActivity.kt`, file Native UI, `RequestFilterAndScriptTest.kt`, `tests/*`, atau `.github/workflows/*`. Wajib memenuhi kontrak ADR-002..004 secara persis. |
+| **TASK-04** | `qa-tester` | `tests/test_qa_contracts.py`, `docs/qa/QA_REPORT_V016_REGRESSION_FIX.md` | Dilarang mengubah kode produksi; pertahankan 100% test CI/CD v1.0/v2.0 dan selaraskan test UA v3.0 ke kontrak Desktop Chrome UA v4.0 serta tambahkan suite v4.0 (AC-01..AC-07, EC-01..EC-06). |
+| **TASK-05** | `devops` | `docs/devops/DEPLOYMENT_LOG.md` *(verifikasi read-only atas `tests/test_devops_contracts.py`, `.github/workflows/build.yml`, `.github/workflows/release.yml`)* | Pastikan seluruh `python3 -m unittest discover -s tests -v` lulus 100% dan dokumentasikan instruksi handoff manual Gradle/git/device test (FYP, Following, Search, Profile setelah login). |
+| **Locked (Read-Only)** | — | `MonochromeTokens.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`, `app/build.gradle.kts`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `FeurWebView.kt`, `UpdateChecker.kt`, `.github/workflows/*`, `.github/scripts/*`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD v4.0). |
 
 ---
 
-## 5. Kontrak Pengujian (JVM Unit Tests & Static Contract Test Matrix v3.0)
+## 5. Kontrak Pengujian (JVM Unit Tests & Static Contract Test Matrix v4.0)
 
 ### 5.1 JVM Unit Tests (`app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` — `mobile`)
-1. **Perbarui assertion lama** `#080A0F` -> `#000000` dan ganti `liquidGlassDarkThemeIncludesTokensBackdropBlurFallbackAndFocusRing()` dengan `pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals()` (assert `--ft-canvas: #000000;`, `--ft-surface: #121212;`, `--ft-surface-elevated: #1C1C1C;`, `--ft-border: #2A2A2A;`, `!contains("backdrop-filter")`, `!contains("-webkit-backdrop-filter")`, `!contains("#080A0F")`, `:focus-visible`).
-2. **Tambahkan `allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass()` (AC-03 & EC-01):**
-   - Assert `shouldBlockSubresource == false` untuk `https://mssdk-va.tiktokv.com/web/report`, `https://mssdk-sg.tiktokv.com/web/common`, `https://verify.tiktok.com/captcha/get`, `https://verify-sg.tiktokv.com/captcha/verify`, `https://sf16-website-login.neutral.ttwstatic.com/obj/verify.js` dengan `blockTelemetry = true` dan `Surface.defaultBlockedSet()`.
-   - Assert `shouldBlockSubresource == true` untuk `https://ads.tiktok.com/?ref=mssdk`, `https://mon-va.tiktokv.com/verify`, `https://ads.tiktok.com/api/ad/fetch`, `https://mon-va.tiktokv.com/monitor_web/collect`.
-3. **Tambahkan `sanitizesUserAgentWithoutWvAndProvidesFallback()` (AC-04 & EC-05):**
-   - Assert `RequestFilter.sanitizeUserAgent(...)` menghapus `"; wv"` dan `Version/4.0`, mempertahankan versi Chrome & token Android asli, serta mengembalikan `FALLBACK_MOBILE_USER_AGENT` bersih saat input `null`/kosong/invalid.
-4. **Tambahkan `profileWidthGuardYieldsToVerificationModals()` (AC-05 & EC-02):**
-   - Assert `buildInjectionScript` memuat `if (isAuthOrVerifyPresent()) return;` di dalam `enforceProfileMobileWidth`, mendeteksi `secsdk-captcha`, `captcha_verify_container`, `#tiktok-verify-ele`, dan `buildCss` mengecualikan kontainer captcha/verify dari override profil.
-5. **Pertahankan 100%** test regresi `profileSidebarRemovalCoversHashedContainersAndComputedStyles()` dan `fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup()` (AC-06).
+1. **Tambahkan `buildsCleanDesktopUserAgentSyncedWithDeviceChromeVersion()` (AC-01 & EC-01):**
+   - Assert `RequestFilter.buildDesktopUserAgent(...)` dengan input Android WebView UA (`...; wv) ... Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36`) menghasilkan Desktop Chrome UA yang mengandung `X11; Linux x86_64`, `Chrome/134.0.6998.135`, dan **tidak mengandung** `"; wv"`, `"Version/"`, `"Android"`, atau `"Mobile"`.
+   - Assert `null`, `""`, `"   "`, dan UA tanpa token `Chrome/` jatuh aman ke `RequestFilter.FALLBACK_DESKTOP_USER_AGENT` (valid Desktop Chrome tanpa `"; wv"`, `"Android"`, `"Mobile"`).
+2. **Tambahkan `antiDoubleNavbarAndSearchProfileProtectionArePresentInScript()` (AC-02, AC-03 & EC-02):**
+   - Assert `buildCss()` memuat `[data-e2e="bottom-nav"]`, `[class*="BottomNav"]`, `[class*="TabBar"]`, `[class*="FooterNav"]`, `html.feurtok-search-page aside:not(.ft-watch-aside)`, dan `html.feurtok-search-page nav:not([role="tablist"])`.
+   - Assert `buildInjectionScript()` memuat `function hideTikTokBottomNav()`, `function containsSearchContent(el)`, `function enforceSearchMobileWidth()`, `containsProfileContent`, `[data-e2e="user-post-item"]`, `[data-e2e="search_top-item-list"]`, dan `[data-e2e="search-video-item-list"]`.
+3. **Pertahankan 100%** seluruh test v3.0: `allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass`, `pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals`, `profileWidthGuardYieldsToVerificationModals`, `profileSidebarRemovalCoversHashedContainersAndComputedStyles`, `fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup`, dan `sanitizesUserAgentWithoutWvAndProvidesFallback`.
 
 ### 5.2 Static Contract Test Suite (`tests/test_qa_contracts.py` — `qa-tester`)
-Tambahkan kelas test baru di `tests/test_qa_contracts.py` tanpa menghapus satu pun test CI/CD v1.0/v2.0:
+Pertahankan 100% test CI/CD v1.0/v2.0, selaraskan assertion UA pada `TestQAMonochromeAndVerifyFixContracts` (`test_v3_ac04_cookie_flush_and_clean_user_agent_hygiene` agar memverifikasi `RequestFilter.buildDesktopUserAgent(rawUa)` + `CookieManager.flush()`, bukan larangan `X11; Linux x86_64`), dan tambahkan kelas test v4.0:
 
 | Target | Cakupan Verifikasi Wajib (`python3 -m unittest discover -s tests -v`) |
 |---|---|
-| **AC-01** | `TikTokScriptBuilder.kt` memiliki 0 kemunculan `backdrop-filter` / `-webkit-backdrop-filter` / `#080A0F` / `--ft-glass-`, dan memuat palet solid `#000000`, `#121212`, `#1C1C1C`, `#2A2A2A`. |
-| **AC-02** | Seluruh file Native UI (`MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`) memiliki 0 kemunculan `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`, `ZeroPaddingLayerDrawable`, `outlineSpotShadowColor`, `outlineAmbientShadowColor`, `#080A0F`, dan memuat palet solid `#000000` / `#121212` / `#1E1E1E` / `#2A2A2A`. |
-| **AC-03 & EC-01** | `RequestFilter.kt` tidak mencantumkan `mssdk` pada `TELEMETRY_HOSTS`, mendefinisikan `isSecurityOrVerificationHost` yang dipanggil di `isAuthOrMediaHost` berdasarkan `host` saja (bukan path/query) untuk `mssdk*`, `verify*`, dan `*.ttwstatic.com`, sambil mempertahankan `ads.tiktok.com` di `AD_HOSTS` dan `mon-va.tiktokv.com` di `TELEMETRY_HOSTS`. |
-| **AC-04 & EC-05** | `MainActivity.kt` memanggil `CookieManager.getInstance().flush()` (via `flushWebViewCookies()`) di `onPageFinished` dan `onPause`, tidak lagi meng-hardcode `X11; Linux x86_64`, menggunakan `WebSettings.getDefaultUserAgent` + `RequestFilter.sanitizeUserAgent` dengan fallback aman tanpa `"; wv"`. |
-| **AC-05 & EC-02** | `TikTokScriptBuilder.kt` memiliki `if (isAuthOrVerifyPresent()) return;` di dalam `enforceProfileMobileWidth()`, mendeteksi `secsdk-captcha`, `captcha_verify_container`, `#tiktok-verify-ele`, `[id*="captcha"]`, `[class*="captcha"]`, serta mengecualikan/melindungi kontainer verifikasi dari override CSS profil & `grayscale(100%)`. |
-| **AC-06** | Regression guard: `containsProfileContent`, `hideLeftSidebarElement`, `grid-template-columns: repeat(3, minmax(0, 1fr))`, `lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `ensureShellScrollable` tetap ada di `TikTokScriptBuilder.kt`. |
-| **AC-07 & EC-04 & EC-06** | Kalkulasi rasio kontras WCAG AA (>= 4.5:1) atas pasangan warna solid baru (`#FFFFFF`, `#B3B3B3`, `#8E8E8E` di atas `#000000`/`#121212`/`#1C1C1C`/`#1E1E1E`, dan `#000000` di atas `#FFFFFF`), serta 100% PASS seluruh test CI/CD & DAG `needs` (`test_qa_contracts.py` + `test_devops_contracts.py`). |
+| **AC-01 & EC-01** | `RequestFilter.kt` mendefinisikan `FALLBACK_DESKTOP_USER_AGENT` dan `buildDesktopUserAgent(rawUa: String?): String` yang mengekstrak versi `Chrome/` aktual dan mengembalikan Desktop Chrome UA tanpa `"; wv"`, `"Version/"`, `"Android"`, `"Mobile"`, dengan fallback aman untuk `null`/kosong/invalid; `MainActivity.kt` memanggil `RequestFilter.buildDesktopUserAgent(rawUa)` di dalam `try/catch` atas `WebSettings.getDefaultUserAgent(this)`. |
+| **AC-02 & EC-02** | `TikTokScriptBuilder.kt` memiliki CSS penyembunyian `[data-e2e="bottom-nav"]`, `[class*="BottomNav"]`, `[class*="TabBar"]`, `[class*="FooterNav"]`, serta fungsi JS `hideTikTokBottomNav()` (dipanggil di `__feurtokSweep` & `setInterval`) yang memeriksa `position: fixed`/`sticky` di dasar viewport sambil mengecualikan `#feurtok-yt-shell`, `#feurtok-watch-shell`, `VERIFY_MODAL_SELECTOR`, `containsProfileContent`, dan `containsSearchContent`. |
+| **AC-03** | `TikTokScriptBuilder.kt` mendefinisikan `containsProfileContent(el)` (mencakup `[data-e2e="user-post-item-list"]` & `[data-e2e="user-post-item"]`), `containsSearchContent(el)` (mencakup `[data-e2e="search_top-item-list"]` & `[data-e2e="search-video-item-list"]`), memanggil keduanya di `hideLeftSidebarElement` & `hideTikTokBottomNav`, serta menyembunyikan left sidebar desktop di halaman Search (CSS + `enforceSearchMobileWidth()`). |
+| **AC-04** | Harvester FYP/Following (`/api/recommend/item_list`, `/api/following/item_list`, `__UNIVERSAL_DATA_FOR_REHYDRATION__`, `extractFromReactFiber`, `harvestDomFallback`) dan FYP scroll-lock fix (`lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `ensureShellScrollable`) tetap utuh 100%. |
+| **AC-05 & EC-03..EC-05** | Seluruh hygiene & Pure Monochrome Dark v0.1.6 utuh 100%: zero `backdrop-filter`/`FLAG_BLUR_BEHIND`/`#080A0F`, kontras WCAG AA >= 4.5:1, allowlist host-only `isSecurityOrVerificationHost` (kebal spoofing query/path), `CookieManager.getInstance().flush()` di `onPageFinished` & `onPause`, dan early-return `if (isAuthOrVerifyPresent()) return;` di `enforceProfileMobileWidth()`, `enforceSearchMobileWidth()`, serta `hideTikTokBottomNav()`. |
+| **AC-06 & AC-07 & EC-06** | `RequestFilterAndScriptTest.kt` mencakup seluruh test baru & regresi; seluruh `python3 -m unittest discover -s tests -v` (termasuk CI/CD `build.yml`, `release.yml`, dan DAG `needs`) lulus 100%. |
 
 ---
 
 ## 6. Code Review Checklist Gates (System Architect)
 
 Sebelum menyetujui PR dari `mobile` (TASK-02) dan `frontend` (TASK-03):
-- [ ] Nol sisa `backdrop-filter`, `-webkit-backdrop-filter`, `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`, `ZeroPaddingLayerDrawable`, `outlineSpotShadowColor`, `GLASS_*`, atau `#080A0F` di seluruh file produksi.
-- [ ] Allowlist `isSecurityOrVerificationHost` hanya memeriksa `host` (aman terhadap bypass query/path EC-01) dan tidak pernah membangun mekanisme bypass/solver CAPTCHA.
-- [ ] `CookieManager.getInstance().flush()` dibungkus `try/catch` dan dipanggil pada `onPageFinished` serta `onPause`.
-- [ ] `RequestFilter.sanitizeUserAgent` bebas `"; wv"`, konsisten dengan runtime Android WebView, dan memiliki fallback aman saat `getDefaultUserAgent()` gagal.
-- [ ] `enforceProfileMobileWidth()` langsung return saat `isAuthOrVerifyPresent()` aktif, dan `isAuthOrVerifyPresent()` tidak false-positive pada badge verifikasi kreator.
-- [ ] Seluruh fitur anti-doomscrolling, penghapusan sidebar profil, dan FYP scroll-lock fix terjaga tanpa regresi.
+- [ ] `RequestFilter.buildDesktopUserAgent(rawUa)` menyinkronkan versi `Chrome/X.Y.Z.W`, bebas `"; wv"`, `"Version/"`, `"Android"`, `"Mobile"`, dan jatuh aman ke `FALLBACK_DESKTOP_USER_AGENT` untuk input invalid/`null`.
+- [ ] `MainActivity.configureWebView()` memanggil `RequestFilter.buildDesktopUserAgent(rawUa)` di dalam `try/catch`, serta mempertahankan `flushWebViewCookies()` pada `onPageFinished` dan `onPause`.
+- [ ] `TikTokScriptBuilder.kt` memiliki proteksi anti-double-navbar berlapis (CSS + `hideTikTokBottomNav()`) dengan guard eksplisit `#feurtok-yt-shell`, `#feurtok-watch-shell`, `VERIFY_MODAL_SELECTOR`, `containsProfileContent`, dan `containsSearchContent`.
+- [ ] `containsProfileContent(el)` dan `containsSearchContent(el)` melindungi grid video profil (`[data-e2e="user-post-item-list"]`, `[data-e2e="user-post-item"]`) dan hasil pencarian (`[data-e2e="search_top-item-list"]`, `[data-e2e="search-video-item-list"]`), serta left sidebar desktop dibersihkan pada halaman Search (`html.feurtok-search-page` + `enforceSearchMobileWidth()`).
+- [ ] Nol sisa `backdrop-filter`, `-webkit-backdrop-filter`, `FLAG_BLUR_BEHIND`, `ZeroPaddingLayerDrawable`, atau `#080A0F`; allowlist `isSecurityOrVerificationHost` tetap host-only tanpa mekanisme bypass/solver CAPTCHA.
 - [ ] Tidak ada file di luar Parallel File Ownership Matrix yang dimodifikasi; seluruh JVM unit test (`RequestFilterAndScriptTest.kt`) dan Static Contract Tests (`tests/`) lulus 100%.

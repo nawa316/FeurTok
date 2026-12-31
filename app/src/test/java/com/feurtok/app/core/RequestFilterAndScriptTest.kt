@@ -210,6 +210,65 @@ class RequestFilterAndScriptTest {
     }
 
     @Test
+    fun buildsCleanDesktopUserAgentSyncedWithDeviceChromeVersion() {
+        val webViewUa =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
+        val desktopUa = RequestFilter.buildDesktopUserAgent(webViewUa)
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Safari/537.36",
+            desktopUa,
+        )
+        assertTrue(desktopUa.contains("X11; Linux x86_64"))
+        assertTrue(desktopUa.contains("Chrome/134.0.6998.135"))
+        assertFalse(desktopUa.contains("; wv"))
+        assertFalse(desktopUa.contains("Version/"))
+        assertFalse(desktopUa.contains("Android"))
+        assertFalse(desktopUa.contains("Mobile"))
+
+        // Null, blank, or malformed UAs without a Chrome/ version token fall back safely.
+        assertEquals(RequestFilter.FALLBACK_DESKTOP_USER_AGENT, RequestFilter.buildDesktopUserAgent(null))
+        assertEquals(RequestFilter.FALLBACK_DESKTOP_USER_AGENT, RequestFilter.buildDesktopUserAgent(""))
+        assertEquals(RequestFilter.FALLBACK_DESKTOP_USER_AGENT, RequestFilter.buildDesktopUserAgent("   "))
+        assertEquals(
+            RequestFilter.FALLBACK_DESKTOP_USER_AGENT,
+            RequestFilter.buildDesktopUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36"),
+        )
+        assertTrue(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("X11; Linux x86_64"))
+        assertTrue(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("Chrome/"))
+        assertFalse(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("; wv"))
+        assertFalse(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("Version/"))
+        assertFalse(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("Android"))
+        assertFalse(RequestFilter.FALLBACK_DESKTOP_USER_AGENT.contains("Mobile"))
+    }
+
+    @Test
+    fun antiDoubleNavbarAndSearchProfileProtectionArePresentInScript() {
+        val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
+        assertTrue(css.contains("[data-e2e=\"bottom-nav\"]"))
+        assertTrue(css.contains("[class*=\"BottomNav\"]"))
+        assertTrue(css.contains("[class*=\"TabBar\"]"))
+        assertTrue(css.contains("[class*=\"FooterNav\"]"))
+        assertTrue(css.contains("html.feurtok-search-page aside:not(.ft-watch-aside)"))
+        assertTrue(css.contains("html.feurtok-search-page nav:not([role=\"tablist\"])"))
+
+        val script = TikTokScriptBuilder.buildInjectionScript(
+            effectiveBlocked = Surface.defaultBlockedSet(),
+            feedLayout = FeedLayout.GRID_2COL,
+            pageBatchSize = 8,
+            videoLinkBehavior = VideoLinkBehavior.WATCH_VIEW,
+            forcePureDark = true,
+            backgroundPlayback = false,
+        )
+        assertTrue(script.contains("function hideTikTokBottomNav()"))
+        assertTrue(script.contains("function containsSearchContent(el)"))
+        assertTrue(script.contains("function enforceSearchMobileWidth()"))
+        assertTrue(script.contains("containsProfileContent"))
+        assertTrue(script.contains("[data-e2e=\"user-post-item\"]"))
+        assertTrue(script.contains("[data-e2e=\"search_top-item-list\"]"))
+        assertTrue(script.contains("[data-e2e=\"search-video-item-list\"]"))
+    }
+
+    @Test
     fun sanitizesUserAgentWithoutWvAndProvidesFallback() {
         val webViewUa =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"

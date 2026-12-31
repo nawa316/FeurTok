@@ -18,6 +18,11 @@ object RequestFilter {
     const val FALLBACK_MOBILE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    const val FALLBACK_DESKTOP_USER_AGENT =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val CHROME_VERSION_REGEX = Regex("""\bChrome/(\d+(?:\.\d+){1,3})\b""", RegexOption.IGNORE_CASE)
+
     private val AD_HOSTS = setOf(
         "ads.tiktok.com",
         "ads-sg.tiktok.com",
@@ -240,6 +245,23 @@ object RequestFilter {
             h == "passport.tiktok.com" ||
             h.endsWith(".tiktokv.com") && h.startsWith("passport") ||
             (h.endsWith(".google.com") && h.startsWith("accounts."))
+    }
+
+    /**
+     * Builds a clean Desktop Chrome User-Agent synchronized with the device WebView's
+     * actual Chromium version (stripped of `; wv`, `Version/X.Y`, `Android`, and `Mobile`)
+     * so www.tiktok.com serves the full Desktop Web App (FYP/Following JSON feeds,
+     * interactive Search, full Profile video grid, and no mobile bottom navbar).
+     */
+    fun buildDesktopUserAgent(rawUa: String?): String {
+        val chromeVersion = rawUa
+            ?.let { CHROME_VERSION_REGEX.find(it)?.groupValues?.getOrNull(1) }
+            ?.takeIf { it.isNotBlank() }
+        return if (chromeVersion != null) {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVersion Safari/537.36"
+        } else {
+            FALLBACK_DESKTOP_USER_AGENT
+        }
     }
 
     /**
