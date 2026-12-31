@@ -1,280 +1,346 @@
-# Architecture Specification: FeurTok GitHub Actions CI/CD & Release Workflow
+# FeurTok Technical Architecture Specification & ADRs
 
-**Proyek:** FeurTok (`proj-3a54c8a8`, melanjutkan `proj-3afe50ff`)  
-**Versi Dokumen:** 2.0  
+**Proyek:** FeurTok (`proj-f1d27a24`)  
+**Versi Dokumen:** 3.0  
 **Author:** System Architect / Tech Lead  
-**Referensi:** [PRD.md](./PRD.md), [.github/workflows/release.yml](./.github/workflows/release.yml), [.github/workflows/build.yml](./.github/workflows/build.yml), [app/build.gradle.kts](./app/build.gradle.kts), [UpdateChecker.kt](./app/src/main/java/com/feurtok/app/update/UpdateChecker.kt)  
+**Target Platform:** Android (`minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`), Kotlin, AndroidX WebKit, WebView ES2020/CSS3 (`tiktok.com`), GitHub Actions CI/CD  
+**Referensi:** [PRD.md](./PRD.md), [docs/DESIGN.md](./docs/DESIGN.md), [RequestFilter.kt](./app/src/main/java/com/feurtok/app/core/RequestFilter.kt), [MainActivity.kt](./app/src/main/java/com/feurtok/app/MainActivity.kt), [TikTokScriptBuilder.kt](./app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt), [MonochromeTokens.kt](./app/src/main/java/com/feurtok/app/ui/MonochromeTokens.kt)
 
 ---
 
-## 1. Ringkasan Arsitektur
+## 1. Ringkasan Arsitektur & Tujuan v3.0
 
-Dokumen ini menetapkan arsitektur pipeline CI/CD rilis dan build otomatis berbasis **GitHub Actions** untuk repositori **FeurTok** dengan cakupan:
-1. **Tag-based Release** (`push` tag SemVer `v*`).
-2. **Merged Pull Request Release** (otomatis mendeteksi PR yang di-merge ke `main`/`master`, menentukan tag SemVer deterministik, membangun Release APK + SHA-256, menyusun changelog terstruktur, membuat tag, memverifikasi checksum, dan mempublikasikan GitHub Release dalam satu pipeline 2-job terpadu).
-3. **Manual Release** (`workflow_dispatch` dengan input opsional `tag` dan `prerelease`).
-4. **Concurrency Control pada Build CI (`build.yml`)** untuk membatalkan run lama pada ref yang sama agar antrean runner tidak menumpuk *queued*.
-5. **Static Contract Test Suite + Workflow DAG Validator** (Python 3 stdlib `unittest`) yang memvalidasi graf `needs` antar job di seluruh `.github/workflows/*.yml`, permissions, concurrency, urutan step, dan tanpa duplikasi step (mengikuti pola *episodic memory* `ep-926a2295` & `ep-7a939c2e`).
+Versi 3.0 mengembalikan seluruh lapisan visual FeurTok (Android Native UI & WebView Injected UI) dari Apple Liquid Glass ke **Pure Monochrome Dark** yang solid dan ringan demi responsivitas 60fps tanpa GPU backdrop-blur readback, sekaligus menerapkan **WebView Browser Hygiene & Verification Modal Protection** agar FeurTok tidak memicu tantangan verifikasi puzzle secara berlebihan pada halaman profil TikTok — **tanpa** membuat bot/bypass/solver CAPTCHA dan dengan **zero functional regression** terhadap perbaikan sebelumnya (penghapusan sidebar kiri profil, FYP scroll-lock fix, serta pipeline CI/CD 2-job).
 
-### Diagram Alur Pipeline (`release.yml` — Arsitektur 2-Job Terpadu)
+### Diagram Arsitektur Lapisan (v3.0)
 
 ```mermaid
 flowchart TD
-    T1["push: tags 'v*'"] --> J1
-    T2["push: branches [main, master]"] --> J1
-    T3["workflow_dispatch (tag?, prerelease?)"] --> J1
-
-    subgraph J1["Job 1: prepare (concurrency: release-feurtok, cancel-in-progress: false)"]
-        C1["Checkout (fetch-depth: 0)"] --> S1["Run static contract tests (python3 -m unittest)"]
-        S1 --> R1["resolve_release.py: Deteksi Event, Validasi Merged PR, & Resolusi Tag SemVer"]
+    subgraph Native["Android Native UI — Pure Monochrome Dark (Single-Layer Drawables, Zero Blur)"]
+        MA["MainActivity.kt\n(Sanitized Native UA + CookieManager.flush)"]
+        MT["MonochromeTokens.kt\n(#000000 / #121212 / #1E1E1E / #2A2A2A)"]
+        SD["SettingsDialog.kt & FloatingTimerPill.kt & ExpressiveSwitch.kt"]
+        TH["themes.xml (#000000)"]
     end
 
-    R1 -->|should_release == false| SKIP["Skip Release (Non-PR Push / Unmerged PR / Already Tagged)"]
-    R1 -->|should_release == true| J2
-
-    subgraph J2["Job 2: release (needs: prepare, permissions: contents: write)"]
-        C2["Checkout (fetch-depth: 0)"] --> S2["Run static contract tests (1x, no duplicate)"]
-        S2 --> JDK["Setup JDK 21 + Setup Gradle"]
-        JDK --> UT["./gradlew testDebugUnitTest --stacktrace"]
-        UT --> KS["Decode Keystore Opsional (Fallback Debug Signing)"]
-        KS --> BUILD["./gradlew assembleRelease -Pfeurtok.repo=..."]
-        BUILD --> CLEAN["Clean up decoded keystore (if: always())"]
-        CLEAN --> ART["Package FeurTok-<tag>.apk & generate .sha256"]
-        ART --> CL["generate_changelog.py -> release-notes.md"]
-        CL --> TAG{"create_tag == true?"}
-        TAG -->|Yes| PTAG["git tag -a <tag> & git push origin refs/tags/<tag>"]
-        TAG -->|No| VSHA
-        PTAG --> VSHA["Verify SHA-256: sha256sum -c FeurTok-<tag>.apk.sha256"]
-        VSHA --> PUB["softprops/action-gh-release@v2 (body_path: release-notes.md + APK + SHA-256)"]
+    subgraph Network["Network & Navigation Hygiene (RequestFilter.kt)"]
+        RF["RequestFilter.shouldBlockSubresource()\nHost-Only Allowlist: mssdk* / verify* / *.ttwstatic.com"]
+        BLK["Block Only Ads & Pure Telemetry\n(ads.tiktok.com, mon*.tiktokv.com, /api/ad/)"]
     end
+
+    subgraph WebView["WebView Injected UI — TikTokScriptBuilder.kt (Zero backdrop-filter)"]
+        DS["Document-Start Hook\n(#000000 early dark + fetch/XHR capture)"]
+        CSS["Pure Monochrome Dark CSS\n(:where() zero-specificity + :not(captcha/verify) guards)"]
+        JS["JS Runtime\n(FYP Grid Signature Diffing + Profile Sidebar Removal\n+ isAuthOrVerifyPresent() Early Return)"]
+    end
+
+    MA --> RF
+    RF --> BLK
+    MA --> DS
+    DS --> CSS
+    DS --> JS
+    MT --> MA
+    MT --> SD
 ```
 
 ---
 
-## 2. Architecture Decision Records (ADR)
+## 2. Tech Stack, Version Guardrails & CSS Specificity Migration Guardrail
 
-### ADR-001: Strategi Trigger Merged PR (`push` ke `main`/`master` + Verifikasi Merged PR) vs `pull_request: [closed]`
+1. **Android Native UI:** Kotlin + programmatic Android View hierarchy (`AppCompatActivity`, single-layer `GradientDrawable` + `RippleDrawable`). **Tanpa** pustaka UI/blur pihak ketiga, **tanpa** `LayerDrawable` berlapis, **tanpa** `FLAG_BLUR_BEHIND` / `blurBehindRadius` / `setBackgroundBlurRadius`, dan **tanpa** `outlineSpotShadowColor` / `outlineAmbientShadowColor`.
+2. **WebView Runtime & CSS Framework Constraint:** AndroidX `WebViewCompat` (`DOCUMENT_START_SCRIPT`) dengan pure ES2020 JavaScript dan standard CSS3 (tidak menggunakan CSS framework/preprocessor seperti Tailwind v3/v4). Seluruh properti `backdrop-filter` dan `-webkit-backdrop-filter` **dilarang keras** pada `TikTokScriptBuilder.kt`.
+3. **CSS Specificity Migration Guardrail (Zero-Specificity + Explicit Exclusions):**
+   - Reset latar belakang gelap TikTok pada `forcePureDark` wajib mempertahankan `:where(...)` (spesifisitas `(0,0,0)`) dan mengecualikan baik shell FeurTok maupun modal verifikasi TikTok:
+     `:not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"])`
+   - Aturan styling tombol, teks, dan SVG pada `html.feurtok-profile-page` & `html.feurtok-search-page` wajib mengecualikan kontainer verifikasi/captcha dan dilengkapi blok proteksi eksplisit agar modal puzzle tidak pernah terdistorsi atau terkena `grayscale(100%)`.
+4. **Batasan Etika & Keamanan Verifikasi:** FeurTok **TIDAK** membangun CAPTCHA solver, auto-clicker, auto-bypass, atau spoofing anti-bot. Seluruh perubahan murni berupa *legitimate WebView browser hygiene* dan menjaga modal verifikasi resmi TikTok tetap utuh apabila TikTok menampilkannya agar pengguna dapat menyelesaikannya secara langsung.
 
-- **Konteks:** Kita harus memicu rilis APK saat PR di-merge ke `main`/`master` tanpa:
-  1. Terblokir oleh limitasi `GITHUB_TOKEN` (push tag oleh `GITHUB_TOKEN` tidak mentrigger workflow lain).
-  2. Gagal saat PR berasal dari **fork repository** (`pull_request: types: [closed]` pada fork PR tidak memiliki `contents: write` maupun akses ke `secrets.FEURTOK_KEYSTORE_*`).
-  3. Membocorkan secrets ke kode PR yang belum di-merge (`pull_request_target` berisiko tinggi bila salah konfigurasi).
+---
+
+## 3. Architecture Decision Records (ADR)
+
+### ADR-001: Revert Android Native UI dari Apple Liquid Glass ke Pure Monochrome Dark Ringan
+
+- **Konteks:** Implementasi Apple Liquid Glass sebelumnya menambahkan `ZeroPaddingLayerDrawable` (3 lapis `GradientDrawable` per view + kalkulasi `brightenSlightly`/`darkenSlightly`), `applyWindowBlurIfSupported` (`FLAG_BLUR_BEHIND` / `blurBehindRadius`), `applySoftShadow` (`outlineSpotShadowColor`/`outlineAmbientShadowColor`), gradient ambient canvas, dan specular stroke pada `ExpressiveSwitch`. Hal ini meningkatkan overdraw dan beban rendering tanpa manfaat fungsional.
 - **Keputusan:**
-  1. Menggunakan trigger **`on.push.branches: [main, master]`** bersama **`on.push.tags: ['v*']`** dan **`on.workflow_dispatch`** dalam satu workflow terpadu `.github/workflows/release.yml`.
-  2. Pada event `push` ke `main`/`master`, script `.github/scripts/resolve_release.py` memverifikasi apakah `GITHUB_SHA` berasal dari **Pull Request yang benar-benar di-merge** melalui GitHub REST API `GET /repos/{owner}/{repo}/commits/{sha}/pulls` (dengan retry 3x jeda 2 detik untuk *eventual consistency* indexing GitHub).
-  3. Sebuah PR dinyatakan valid HANYA jika `merged_at` tidak kosong (`merged_at != null`) **dan** `base.ref` sama dengan branch target (`main`/`master`).
-  4. Jika PR ditutup tanpa di-merge (`merged == false`), GitHub **tidak** memicu event `push` ke `main`/`master`, dan guard eksplisit di script resolver mengembalikan `should_release=false`.
-  5. Jika `HEAD` sudah memiliki tag `v*` (`git tag --points-at HEAD 'v*'`), resolver mengembalikan `should_release=false` untuk mencegah rilis ganda pada commit yang sama.
+  1. **Palet Solid Pure Monochrome Dark (`MonochromeTokens.kt` & `themes.xml`):**
+
+     | Konstanta `MonochromeTokens` | Nilai ARGB | Hex | Penggunaan |
+     |---|---|---|---|
+     | `SURFACE` | `0xFF000000.toInt()` | `#000000` | Canvas utama, `topBar`, `bottomNavBar`, `searchBarContainer`, `webView`, `SettingsDialog` root, `themes.xml` `windowBackground`/`colorBackground` |
+     | `SURFACE_CONTAINER` | `0xFF121212.toInt()` | `#121212` | Connected list rows (`sealGroup`), modal cards, search input unfocused, tombol `Search` |
+     | `SURFACE_CONTAINER_HIGH` | `0xFF1E1E1E.toInt()` | `#1E1E1E` | Tombol `TONAL`, `Settings` pill, `FloatingTimerPill`, search input focused, `ExpressiveSwitch` track unchecked, leading glyph circle |
+     | `OUTLINE_VARIANT` | `0xFF2A2A2A.toInt()` | `#2A2A2A` | Hairline border `1dp` standar, divider `1px` top/bottom chrome |
+     | `OUTLINE` | `0xFF444444.toInt()` | `#444444` | Border tombol `OUTLINED`, fokus input, `FloatingTimerPill`, `ExpressiveSwitch` track unchecked |
+     | `ON_SURFACE` | `0xFFFFFFFF.toInt()` | `#FFFFFF` | Teks utama, headline, judul baris, ikon aktif |
+     | `ON_SURFACE_VARIANT` | `0xFFB3B3B3.toInt()` | `#B3B3B3` | Teks sekunder, ringkasan baris, tab tidak aktif, placeholder |
+     | `ON_SURFACE_MUTED` | `0xFF8E8E8E.toInt()` | `#8E8E8E` | Label non-kritis / radio unchecked (rasio kontras 5.7:1 di atas `#121212`, lulus WCAG AA) |
+     | `PRIMARY` | `0xFFFFFFFF.toInt()` | `#FFFFFF` | Tombol `FILLED`, tab aktif, `ExpressiveSwitch` checked track |
+     | `ON_PRIMARY` | `0xFF000000.toInt()` | `#000000` | Teks/ikon di atas `PRIMARY` |
+     | `RIPPLE` | `0x29FFFFFF` | `rgba(255,255,255,0.16)` | Touch ripple feedback |
+     | `SCRIM` | `0xCC000000.toInt()` | `rgba(0,0,0,0.80)` | Backdrop dimming modal/overlay |
+
+  2. **Eliminasi Simbol & API Berat (AC-02 & EC-03):**
+     - **Hapus sepenuhnya** dari `MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, dan `themes.xml`:
+       - `ZeroPaddingLayerDrawable`, `LayerDrawable`, `buildGlassLayerDrawable`, `brightenSlightly`, `darkenSlightly`
+       - `glassSurface`, `glassCardBackground`, `glassChromeBarBackground`, `ambientCanvasBackground`
+       - `applyWindowBlurIfSupported`, `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`
+       - `applySoftShadow`, `outlineSpotShadowColor`, `outlineAmbientShadowColor`, `SHADOW_SPOT`, `SHADOW_AMBIENT`
+       - Seluruh konstanta `GLASS_*`, `SURFACE_AMBIENT`, `CANVAS_DEEP`, dan literal `#080A0F` (termasuk di teks deskripsi `SettingsDialog.kt` dan copy `"Liquid Glass"` di `MainActivity.kt`)
+       - `specularPaint` / `specularRect` / `specularInset` di `ExpressiveSwitch.kt`
+  3. **Builder Ringan Single-Layer (API 26–35):**
+     - `roundedSurface(context, fillColor, topRadiusDp, bottomRadiusDp, strokeColor, strokeWidthDp)` -> 1 `GradientDrawable` solid (+ optional `1dp` stroke) dibungkus `RippleDrawable` bila clickable.
+     - `cardBackground(context, fillColor, radiusDp, strokeColor, strokeWidthDp)` -> 1 `GradientDrawable` solid non-ripple.
+     - `sealGroup(context, group, fillColor)` -> menerapkan `roundedSurface(..., strokeColor = OUTLINE_VARIANT, strokeWidthDp = 1f)` pada tiap baris dengan `CORNER_L_DP` luar, `CORNER_JOINT_DP` dalam, dan gap `ROW_GAP_DP`.
+     - `FloatingTimerPill` menggunakan `cardBackground(context, SURFACE_CONTAINER_HIGH, CORNER_FULL_DP, OUTLINE, 1f)` tanpa `applySoftShadow`.
+     - `themes.xml` menetapkan `windowBackground` = `#000000`, `colorBackground` = `#000000`, `textColorPrimary` = `#FFFFFF`, `textColorSecondary` = `#B3B3B3`.
 - **Trade-off:**
-  - *Pro:* Berfungsi identik untuk **same-repo PR maupun fork PR**; 100% aman karena hanya mengeksekusi kode yang sudah di-merge ke branch utama; mendukung Merge Commit, Squash Merge, dan Rebase Merge; nol risiko double-release karena pembuatan tag & publikasi terjadi di run yang sama dan `GITHUB_TOKEN` tag push tidak mentrigger ulang `on.push.tags`.
-  - *Kontra:* Direct commit ke `main`/`master` tanpa PR tidak otomatis merilis APK (direct commit tetap bisa dirilis via push tag `v*` atau `workflow_dispatch`).
+  - *Pro:* Nol overdraw multi-layer, nol alokasi bitmap/blur window di GPU compositor, kompatibilitas identik API 26–35 tanpa percabangan versi blur, kontras maksimal WCAG AAA (`21:1` primary, `8.9:1` secondary di atas `#121212`).
+  - *Kontra:* Tampilan kembali flat/solid tanpa efek kedalaman kaca transparan (sesuai permintaan eksplisit pengguna).
 
 ---
 
-### ADR-002: Resolusi Versi SemVer Deterministik & Kompatibilitas `UpdateChecker.kt`
+### ADR-002: Revert WebView Injected CSS ke Pure Monochrome Dark Ringan (Zero `backdrop-filter`)
 
-- **Konteks:** `app/src/main/java/com/feurtok/app/update/UpdateChecker.kt` memeriksa `releases/latest` dan membandingkan `tag_name` terhadap `BuildConfig.VERSION_NAME` (`app/build.gradle.kts`, saat ini `"0.1.5"`) dengan:
-  ```kotlin
-  val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')
-  return clean.split('.').map { it.toIntOrNull() ?: 0 }
-  ```
+- **Konteks:** `TikTokScriptBuilder.buildCss()` menggunakan `backdrop-filter: blur(12px–28px) saturate(...)` pada lebih dari 12 selector (kartu FYP, chip, pagination bar, Watch View topbar/panels, kartu Search & Profile). Di Android Chromium WebView, setiap elemen `backdrop-filter` di dalam scroll container memaksa readback framebuffer GPU pada setiap frame scroll, menyebabkan frame drop berat.
 - **Keputusan:**
-  1. Seluruh tag rilis wajib memenuhi pola SemVer ketat:
-     ```regex
-     ^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$
+  1. **Kontrak Token CSS Solid (`TikTokScriptBuilder.kt`):**
+     ```css
+     :root {
+       --ft-canvas: #000000;
+       --ft-surface: #121212;
+       --ft-surface-elevated: #1C1C1C;
+       --ft-surface-hover: #242424;
+       --ft-border: #2A2A2A;
+       --ft-border-strong: #444444;
+       --ft-text-primary: #FFFFFF;
+       --ft-text-secondary: #B3B3B3;
+       --ft-text-muted: #8E8E8E;
+       --ft-primary: #FFFFFF;
+       --ft-on-primary: #000000;
+     }
      ```
-  2. **Aturan Resolusi Tag (`resolve_release.py`):**
-     - **Tag Push (`refs/tags/v*`):** Gunakan `GITHUB_REF_NAME` apa adanya setelah validasi regex SemVer. `create_tag=false`, `is_prerelease=('-' in tag)`.
-     - **Merged PR Push (`refs/heads/main` atau `refs/heads/master`):**
-       1. Baca `versionName` dari `app/build.gradle.kts` (`versionName\s*=\s*"(\d+\.\d+\.\d+)"`) -> `gradle_ver = (M, m, p)`.
-       2. Kumpulkan seluruh tag git yang cocok `^v(\d+)\.(\d+)\.(\d+)$` -> cari tuple maksimum `max_tag_ver`.
-       3. Jika belum ada tag SemVer sama sekali: `target_ver = gradle_ver`.
-       4. Jika `gradle_ver > max_tag_ver`: `target_ver = gradle_ver`.
-       5. Jika `gradle_ver <= max_tag_ver`: `target_ver = (max_tag_ver[0], max_tag_ver[1], max_tag_ver[2] + 1)`.
-       6. `tag = f"v{target_ver[0]}.{target_ver[1]}.{target_ver[2]}"`, `create_tag=true`, `is_prerelease=false`.
-     - **Manual `workflow_dispatch`:**
-       - Jika input `tag` diisi: validasi regex SemVer; `create_tag = (tag not in existing_tags)`.
-       - Jika input `tag` kosong: gunakan algoritma otomatis `gradle_ver` vs `max_tag_ver` di atas dengan `create_tag=true`.
-       - `is_prerelease = input_prerelease or ('-' in tag)`.
-  3. **Tidak memodifikasi `app/build.gradle.kts` di dalam CI:** Kode Android dan konfigurasi Gradle dikunci (Non-Goal PRD). Jika di proyek mendatang `app/build.gradle.kts` masuk scope, pertimbangkan parameter override `-PversionName` agar `BuildConfig.VERSION_NAME` sinkron 1:1 dengan tag auto-bump tanpa auto-commit CI.
+  2. **Eliminasi Total Efek Berat (AC-01 & EC-03):**
+     - Hapus **100%** kemunculan `backdrop-filter`, `-webkit-backdrop-filter`, blok `@supports not (...backdrop-filter...)`, `--ft-glass-*`, `--ft-canvas-ambient`, `radial-gradient`, multi-layer `box-shadow`, serta literal `#080A0F` (termasuk di `buildDocumentStartHookScript()` yang dikembalikan ke `background-color:#000000!important;color:#FFFFFF!important;` dan `--tux-colorBGPrimary: #000000 !important;`).
+     - `.ft-skel-card` menggunakan solid `background: var(--ft-surface); border: 1px solid var(--ft-border);`.
+     - Pertahankan `:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }` untuk aksesibilitas.
+  3. **Matriks Kontras WCAG AA/AAA (EC-04):**
+     - `#FFFFFF` di atas `#000000` (`21.0:1`), `#121212` (`18.7:1`), `#1C1C1C` (`17.1:1`), `#1E1E1E` (`16.6:1`) -> AAA.
+     - `#B3B3B3` di atas `#000000` (`10.0:1`), `#121212` (`8.9:1`), `#1C1C1C` (`8.1:1`), `#1E1E1E` (`7.9:1`) -> AAA.
+     - `#8E8E8E` di atas `#121212` (`5.7:1`) -> AA (>= 4.5:1).
+     - `#000000` di atas `#FFFFFF` (`21.0:1`) -> AAA.
+  4. **Zero Functional Regression (FR-06 & AC-06):**
+     - Pertahankan utuh Two-Layer Profile Sidebar removal (`containsProfileContent`, `hideLeftSidebarElement`, `[data-e2e="nav-sidebar"]`, `[data-e2e="side-nav"]`, `[class*="SideNav"]`, `[class*="Sider"]`, `[class*="LeftBar"]`, `html.feurtok-profile-page aside:not(.ft-watch-aside)`, `html.feurtok-profile-page nav:not([role="tablist"])`, `grid-template-columns: repeat(3, minmax(0, 1fr)) !important;`, `window.getComputedStyle`).
+     - Pertahankan utuh FYP Scroll-Lock Fix (`lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `v.removeAttribute('src')`, `ensureShellScrollable`, `touch-action: pan-y !important;`, `overscroll-behavior-y: contain !important;`, `height: 100% !important;`, `requestAnimationFrame`).
 - **Trade-off:**
-  - *Pro:* Tag selalu valid bagi `UpdateChecker.kt`, tidak pernah gagal karena `tag already exists`, dan bebas dari auto-commit CI yang mengotori riwayat git.
-  - *Kontra:* Jika maintainer tidak menaikkan `versionName` di `app/build.gradle.kts` sebelum PR di-merge, `BuildConfig.VERSION_NAME` di dalam APK tetap mengikuti nilai terakhir di Gradle sementara tag GitHub Release naik patch (`v0.1.6`), sehingga pengguna versi lama tetap terdeteksi mendapat update oleh `UpdateChecker.kt` (`remoteTag > localVersion`).
+  - *Pro:* GPU WebView hanya melakukan rasterisasi layer solid tanpa readback blur; scrolling FYP, perpindahan tab, dan Watch View jauh lebih ringan dan hemat baterai.
+  - *Kontra:* Tidak ada efek frosted blur saat kartu meluncur di bawah sticky topbar (digantikan batas solid `#2A2A2A`).
 
 ---
 
-### ADR-003: Desain Changelog Terstruktur, `.github/release.yml`, & UX `UpdateChecker.kt`
+### ADR-003: Host-Only Security & Verification SDK Allowlist di `RequestFilter.kt`
 
-- **Konteks:** `UpdateChecker.kt` memotong `release.body` pada **400 karakter pertama** (`release.notes.trim().take(400)`) untuk ditampilkan di dialog in-app update.
+- **Konteks:** `RequestFilter.TELEMETRY_HOSTS` sebelumnya memasukkan `"mssdk-va.tiktokv.com"`. Saat `blockTelemetry = true` (default ON), permintaan SDK integritas web TikTok (`mssdk`) dibatalkan dengan HTTP `204`, sehingga halaman profil (`/@username`, `/api/post/item_list`) kehilangan token integritas sesi (`msToken` / signature) dan langsung menantang pengguna dengan puzzle verifikasi. Selain itu, domain verifikasi dan aset statis resmi (`verify*.tiktok.com`, `verify*.tiktokv.com`, `*.ttwstatic.com`) belum di-allowlist secara eksplisit.
 - **Keputusan:**
-  1. Mempertahankan `.github/release.yml` untuk kategorisasi release notes GitHub (`Features`, `Bug Fixes`, `CI/CD & Maintenance`, `Documentation`, `Other Changes`, serta eksklusi `ignore-for-release`, `dependabot`, `renovate`).
-  2. Mempertahankan `.github/scripts/generate_changelog.py` (Python 3 stdlib only, `fetch-depth: 0`) untuk menghasilkan `release-notes.md` dengan highlight PR di 400 karakter pertama, daftar perubahan terkategori, nama APK + file `.sha256` + digest SHA-256 + status signing, dan tautan compare bila `previous_tag` ada.
-  3. `softprops/action-gh-release@v2` menggunakan `body_path: release-notes.md`, `tag_name`, `name`, `prerelease`, dan `make_latest`.
-
----
-
-### ADR-004: Keamanan, Urutan Build-Test-Tag, & Zero-External-Dependency Scripts
-
-- **Keputusan:**
-  1. **Least-Privilege Permissions:**
-     - `.github/workflows/release.yml`: top-level `contents: write` dan `pull-requests: read`; job `release` mendeklarasikan `contents: write`.
-     - `.github/workflows/build.yml`: top-level `contents: read` (dilarang eskalasi ke `write`).
-     - Dilarang menggunakan `pull_request_target` atau custom PAT untuk tag push di seluruh workflow.
-  2. **Test & Build BEFORE Tag Push & Publish:** Tag git (`git tag -a` + `git push`) HANYA dieksekusi di Job `release` **setelah** static contract tests, `./gradlew testDebugUnitTest`, `./gradlew assembleRelease`, pembuatan `.sha256`, dan `generate_changelog.py` seluruhnya lulus.
-  3. **Zero-Dependency Python Helper Scripts & Contract Tests:** `.github/scripts/*.py` dan `tests/test_*_contracts.py` hanya mengandalkan Python 3 standard library (dengan PyYAML bersifat opsional bila terpasang) agar cepat, deterministik, dan bebas *supply-chain risk*.
-
----
-
-### ADR-005: Penyatuan Verifikasi SHA-256 & `softprops/action-gh-release@v2` ke Akhir Job `release` (2-Job Terpadu)
-
-- **Konteks:** Pada `.github/workflows/release.yml` di branch `main`, terdapat 3 cacat kritis pada definisi job:
-  1. Job `publish-release` mendeklarasikan `needs: verify-and-build`, padahal workflow hanya mendefinisikan job `prepare` dan `release` (menyebabkan error konfigurasi langsung di GitHub Actions).
-  2. Job `publish-release` memakai `if: startsWith(github.ref, 'refs/tags/v')` yang memblokir publikasi rilis untuk merge PR ke `main`/`master` dan `workflow_dispatch`, merujuk `needs.prepare.outputs.*` tanpa `prepare` di `needs`, serta memakai `body_path: release-notes.md` tanpa meng-upload `release-notes.md` ke artifact.
-  3. Job `release` meng-override `permissions` menjadi `contents: read` (menggagalkan `git push origin "refs/tags/$TAG"` dan publikasi rilis) serta menjalankan `python3 -m unittest discover -s tests -v` dua kali (step duplikat `Run static contract tests (QA & DevOps)` dan `Run static contract tests`).
-- **Keputusan:**
-  1. **Hapus job `publish-release` sepenuhnya** dan satukan step verifikasi checksum SHA-256 serta publikasi GitHub Release ke akhir job `release` (arsitektur 2-job: `prepare` -> `release`).
-  2. **Permissions Job `release`:** Ubah `permissions` pada job `release` dari `contents: read` menjadi:
-     ```yaml
-     permissions:
-       contents: write
+  1. **Hapus `mssdk-va.tiktokv.com`** dari `TELEMETRY_HOSTS` (pastikan tidak ada satu pun host `mssdk*` di `TELEMETRY_HOSTS` maupun `AD_HOSTS`).
+  2. **Tambahkan fungsi publik host-only `isSecurityOrVerificationHost(host: String): Boolean`** di `RequestFilter.kt` dan panggil di awal `isAuthOrMediaHost(host)`:
+     ```kotlin
+     fun isSecurityOrVerificationHost(host: String): Boolean {
+         val h = host.lowercase()
+         return h == "ttwstatic.com" ||
+             h.endsWith(".ttwstatic.com") ||
+             ((h == "mssdk.tiktokv.com" || h == "mssdk.tiktok.com" ||
+                 h.startsWith("mssdk-") || h.startsWith("mssdk.")) &&
+                 (h.endsWith(".tiktokv.com") || h.endsWith(".tiktok.com"))) ||
+             ((h == "verify.tiktok.com" || h == "verify.tiktokv.com" ||
+                 h.startsWith("verify-") || h.startsWith("verify.")) &&
+                 (h.endsWith(".tiktok.com") || h.endsWith(".tiktokv.com")))
+     }
      ```
-     agar step `Create and push release tag` dan `Publish GitHub Release` (`softprops/action-gh-release@v2`) memiliki izin tulis yang diperlukan.
-  3. **Trigger Guard Universal:** Job `release` tetap dijaga oleh `needs: prepare` dan `if: needs.prepare.outputs.should_release == 'true'` (tanpa filter `startsWith(github.ref, 'refs/tags/v')`), sehingga publikasi berjalan konsisten untuk:
-     - `push` tag `v*`
-     - merge PR ke `main`/`master`
-     - `workflow_dispatch`
-     dan dilewati sepenuhnya bila `should_release != 'true'` (**EC-03**).
-  4. **Eliminasi Duplikasi Step:** Job `release` hanya menjalankan `python3 -m unittest discover -s tests -v` **tepat 1 kali** (hapus step duplikat kedua setelah `Set up Gradle`).
-  5. **Urutan Step Wajib di Job `release`:**
-     1. `Checkout repository` (`actions/checkout@v4`, `fetch-depth: 0`)
-     2. `Run static contract tests` (`python3 -m unittest discover -s tests -v`) — tepat 1 kali
-     3. `Set up JDK 21` & `Set up Gradle`
-     4. `Run Android unit tests` (`./gradlew testDebugUnitTest --stacktrace`)
-     5. `Decode release keystore (optional)` (`if [ -n "$FEURTOK_KEYSTORE_BASE64" ]`)
-     6. `Build release APK` (`./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace`)
-     7. `Clean up decoded keystore` (`if: always()`)
-     8. `Prepare release artifacts` (`FeurTok-${TAG}.apk` & `FeurTok-${TAG}.apk.sha256`)
-     9. `Generate structured changelog` (`python3 .github/scripts/generate_changelog.py ... --output release-notes.md`)
-     10. `Create and push release tag` (`if: needs.prepare.outputs.create_tag == 'true'`)
-     11. `Verify artifact SHA-256 checksums`:
-         ```yaml
-         - name: Verify artifact SHA-256 checksums
-           env:
-             TAG: ${{ needs.prepare.outputs.tag }}
-           run: sha256sum -c "FeurTok-${TAG}.apk.sha256"
-         ```
-     12. `Publish GitHub Release` (`softprops/action-gh-release@v2` dengan `tag_name`, `name`, `body_path: release-notes.md`, `prerelease`, `make_latest`, serta `files` berisi `FeurTok-${{ needs.prepare.outputs.tag }}.apk` dan `FeurTok-${{ needs.prepare.outputs.tag }}.apk.sha256`).
-     13. *(Opsional Audit Artifact)* Step `actions/upload-artifact@v4` boleh dipertahankan di akhir job `release` (menyertakan `FeurTok-*.apk`, `FeurTok-*.apk.sha256`, dan `release-notes.md`, `retention-days: 14`) untuk arsip CI tanpa memengaruhi alur publikasi.
-- **Trade-off (2-Job Terpadu vs 3-Job `publish-release`):**
-  - *Pro:* Graf `needs` minimal (`prepare -> release`); nol overhead provisioning runner kedua dan transfer artifact transit (`release-notes.md`, APK, `.sha256`); file lokal `release-notes.md` dan checksum selalu sinkron langsung di runner yang sama; menghilangkan seluruh celah mismatch output antar-job.
-  - *Kontra:* Tidak menggunakan GitHub Deployment Environment terpisah (`environment: production`) untuk manual approval sebelum publikasi. Bila suatu saat dibutuhkan manual approval gate, pola 3-job dapat diaktifkan kembali dengan `needs: [prepare, release]`, `if: needs.prepare.outputs.should_release == 'true'`, dan menyertakan `release-notes.md` dalam artifact upload.
-
----
-
-### ADR-006: Kebijakan Concurrency Control pada `.github/workflows/build.yml` vs `.github/workflows/release.yml`
-
-- **Konteks:** `.github/workflows/build.yml` belum memiliki blok `concurrency`, sehingga push commit atau update PR beruntun memicu banyak run paralel/antrean (*queued*) pada branch atau PR yang sama.
-- **Keputusan:**
-  1. Pada `.github/workflows/build.yml`, tambahkan blok top-level:
-     ```yaml
-     concurrency:
-       group: build-${{ github.workflow }}-${{ github.ref }}
-       cancel-in-progress: true
-     ```
-     dengan tetap mempertahankan `permissions: contents: read`.
-  2. Pada `.github/workflows/release.yml`, tetap pertahankan blok top-level:
-     ```yaml
-     concurrency:
-       group: release-feurtok
-       cancel-in-progress: false
-     ```
+  3. **Keamanan Host-Only (EC-01):** Pemeriksaan allowlist **HANYA** mengevaluasi `uri.host` yang sudah di-lowercase, **TIDAK PERNAH** mengevaluasi `path` atau `query`. Akibatnya:
+     - `https://mssdk-va.tiktokv.com/web/report` -> `false` (diizinkan)
+     - `https://mssdk-sg.tiktokv.com/web/common` -> `false` (diizinkan)
+     - `https://verify.tiktok.com/captcha/get` -> `false` (diizinkan)
+     - `https://verify-sg.tiktokv.com/captcha/verify` -> `false` (diizinkan)
+     - `https://sf16-website-login.neutral.ttwstatic.com/obj/tiktok-web-login-static/verify.js` -> `false` (diizinkan)
+     - `https://ads.tiktok.com/?ref=mssdk` -> `true` (tetap diblokir oleh `AD_HOSTS`)
+     - `https://mon-va.tiktokv.com/verify` -> `true` (tetap diblokir oleh `TELEMETRY_HOSTS`)
+     - `https://ads-verify.tiktok.com/api/ad/fetch` -> `true` (tetap diblokir karena prefix host bukan `verify.`/`verify-`)
+  4. **Navigasi Internal Verifikasi (`MainActivity.kt`):** Pada `shouldOverrideUrlLoading`, tambahkan `&& !RequestFilter.isSecurityOrVerificationHost(host)` bersama `isTikTokHost(host)` dan `isAuthHost(host)` agar redirect halaman verifikasi pada `verify*.tiktokv.com` tidak dilempar ke browser eksternal.
 - **Trade-off:**
-  - *Pro:* Commit baru pada PR/branch yang sama segera membatalkan build lama sehingga runner tidak menumpuk *queued*, sementara PR/branch berbeda tetap berjalan independen karena group memakai `github.workflow` dan `github.ref`. Sebaliknya, `release.yml` tetap antre secara sekuensial (`cancel-in-progress: false`) agar proses tag dan rilis tidak pernah terputus di tengah jalan maupun mengalami race condition penomoran SemVer.
-  - *Kontra:* Run `build.yml` untuk commit intermediate yang langsung ditimpa commit baru akan berstatus *cancelled* (perilaku yang diinginkan pada CI).
+  - *Pro:* Mengizinkan sesi web TikTok memperoleh token integritas & aset verifikasi resmi tanpa melemahkan pemblokiran iklan (`ads.tiktok.com`, `/api/ad/`, `doubleclick.net`) maupun telemetry murni (`mon*.tiktokv.com`, `log*.tiktokv.com`, `mcs*.tiktokv.com`, `/monitor_web/`, `google-analytics.com`).
+  - *Kontra:* Endpoint `mssdk*.tiktokv.com` tidak lagi diblokir oleh toggle `blockTelemetry` (trade-off yang memang diperlukan agar halaman profil berfungsi normal).
 
 ---
 
-### ADR-007: Spesifikasi Validator DAG Graf `needs` untuk Seluruh `.github/workflows/*.yml`
+### ADR-004: WebView Browser Hygiene — Persistensi Cookie (`CookieManager.flush`) & Konsistensi User-Agent (`MainActivity.kt`)
 
-- **Konteks:** Cacat `needs: verify-and-build` sebelumnya lolos karena test suite tidak memvalidasi graf ketergantungan (`needs`) antar job pada file workflow. Selain itu, lingkungan sandbox maupun runner minimal bisa jadi tidak memiliki `PyYAML`.
-- **Keputusan:** Menetapkan spesifikasi kontrak validator graf `needs` yang wajib diimplementasikan dan dijalankan di **kedua** suite (`tests/test_devops_contracts.py` dan `tests/test_qa_contracts.py`) untuk seluruh file `.github/workflows/*.yml`:
-  1. **Discovery Dinamis:** Pindai semua file `sorted((ROOT / ".github" / "workflows").glob("*.yml"))` (dan pastikan daftar workflow tidak kosong, minimal memuat `build.yml` dan `release.yml`).
-  2. **Parsing Graf `jobs -> needs` (`extract_workflow_job_needs(yaml_text: str) -> dict[str, list[str]]`):**
-     - **Path PyYAML (jika `yaml` tersedia):** Parse via `yaml.safe_load(yaml_text)`, ambil mapping `jobs`, lalu normalkan `needs` per job:
-       - absen / `None` -> `[]`
-       - `str` -> `[needs.strip()]`
-       - `list` -> `[str(item).strip() for item in needs]`
-     - **Fallback Parser Python 3 Stdlib (wajib tersedia & diuji langsung untuk EC-06):**
-       - Cari baris top-level `jobs:` (indentasi 0).
-       - Deteksi setiap `job_id` pada level indentasi anak langsung pertama di bawah `jobs:` (abaikan baris kosong dan komentar `#`).
-       - Di dalam setiap blok `job_id`, deteksi atribut `needs:` pada level properti job dan dukung ketiga sintaks valid GitHub Actions:
-         1. Scalar string: `needs: prepare` (termasuk tanda kutip tunggal/ganda dan komentar inline `# ...`)
-         2. Inline flow list: `needs: [prepare, release]`
-         3. Multiline YAML sequence:
-            ```yaml
-            needs:
-              - prepare
-              - release
-            ```
-  3. **Algoritma Validasi DAG (`validate_needs_dag(job_needs: dict[str, list[str]], workflow_name: str = "<workflow>") -> list[str]`):**
-     - Mengembalikan list string error (kosong `[]` berarti graf valid).
-     - **Rule 1 — Non-empty jobs:** Jika `job_needs` kosong, laporkan error.
-     - **Rule 2 — No Self-Dependency (EC-02):** Jika `dep == job_id`, tambahkan error eksplisit yang mencantumkan `workflow_name` dan `job_id`.
-     - **Rule 3 — Target Existence / No Dangling Reference (EC-01):** Jika `dep not in job_needs`, tambahkan error eksplisit yang mencantumkan `workflow_name`, `job_id`, dan `dep`.
-     - **Rule 4 — Acyclic Graph / Cycle Detection (EC-02):** Jalankan DFS 3-warna (`0 = unvisited`, `1 = visiting`, `2 = visited`) pada seluruh node `job_needs`. Jika ditemukan edge ke node berstatus `visiting`, rekonstruksi siklus (`a -> b -> a`) dan tambahkan error eksplisit.
-  4. **Verifikasi Negatif Wajib:** Kedua test suite (atau minimal `test_qa_contracts.py` secara komprehensif + `test_devops_contracts.py` untuk sanity check) wajib menguji validator pada:
-     - Dangling reference (`needs: verify-and-build`, `needs: [prepare, nonexistent]`) -> gagal dengan pesan error.
-     - Self-dependency (`release -> release`) -> gagal dengan pesan error.
-     - Circular dependency (`a -> b -> a`, `a -> b -> c -> a`) -> gagal dengan pesan error.
-     - Fallback parser stdlib pada ketiga format `needs` (scalar, inline list, multiline list) -> hasil identik dan akurat tanpa `PyYAML`.
+- **Konteks:**
+  1. `MainActivity.kt` sebelumnya tidak pernah memanggil `CookieManager.getInstance().flush()`, sehingga cookie sesi dan verifikasi (`s_v_web_id`, `ttwid`, `msToken`, `verify_fp`) bisa hilang saat aplikasi berpindah ke background atau ditutup, memicu tantangan verifikasi berulang.
+  2. `MainActivity.kt` sebelumnya meng-hardcode User-Agent desktop Linux `X11; Linux x86_64 ... Chrome/131.0.0.0`, menciptakan ketidakcocokan tajam terhadap runtime Android Chromium WebView sesungguhnya (`Sec-CH-UA-Platform: "Android"`, `Sec-CH-UA-Mobile: ?1`, versi Chromium aktual perangkat, layar sentuh, dan viewport 360–430px).
+- **Keputusan:**
+  1. **Persistensi Cookie Deterministik (`MainActivity.kt`):**
+     - Tambahkan helper aman:
+       ```kotlin
+       private fun flushWebViewCookies() {
+           try {
+               CookieManager.getInstance().flush()
+           } catch (_: Throwable) {
+               // Abaikan bila WebView provider belum siap pada edge device.
+           }
+       }
+       ```
+     - Panggil `flushWebViewCookies()` pada:
+       1. `WebViewClient.onPageFinished(view, url)` — menyimpan cookie segera setelah halaman/profil/verifikasi selesai dimuat.
+       2. `MainActivity.onPause()` — memastikan cookie dari navigasi SPA atau penyelesaian verifikasi interaktif selalu tertulis ke disk sebelum app ke background.
+  2. **Sanitized Native Android Chrome User-Agent (`RequestFilter.sanitizeUserAgent` + `MainActivity.kt`):**
+     - Daripada meng-hardcode UA desktop Linux yang bertentangan dengan perangkat Android, gunakan UA default Chromium WebView perangkat (`WebSettings.getDefaultUserAgent(this)`) lalu bersihkan **hanya** penanda embedded WebView (`"; wv"` dan `"Version/X.Y"`) melalui pure function `RequestFilter.sanitizeUserAgent(rawUa: String?): String`:
+       ```kotlin
+       const val FALLBACK_MOBILE_USER_AGENT =
+           "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+       fun sanitizeUserAgent(rawUa: String?): String {
+           val cleaned = rawUa
+               ?.replace(Regex(";\\s*wv\\b", RegexOption.IGNORE_CASE), "")
+               ?.replace(Regex("\\bVersion/\\d+(?:\\.\\d+)*\\s*", RegexOption.IGNORE_CASE), "")
+               ?.replace(Regex("\\s{2,}"), " ")
+               ?.trim()
+               .orEmpty()
+           return if (cleaned.isNotBlank() && cleaned.contains("Mozilla/")) {
+               cleaned
+           } else {
+               FALLBACK_MOBILE_USER_AGENT
+           }
+       }
+       ```
+     - Di `MainActivity.configureWebView()`:
+       ```kotlin
+       val rawUa = try {
+           WebSettings.getDefaultUserAgent(this)
+       } catch (_: Throwable) {
+           settings.userAgentString
+       }
+       settings.userAgentString = RequestFilter.sanitizeUserAgent(rawUa)
+       ```
+     - **EC-05 Guard:** Bila `WebSettings.getDefaultUserAgent(this)` melempar exception atau menghasilkan string kosong/tidak valid, fallback `FALLBACK_MOBILE_USER_AGENT` digunakan tanpa crash dan tanpa `"; wv"`.
+- **Trade-off (Mobile Chrome UA vs Desktop Linux UA):**
+  - *Pro:* HTTP `User-Agent`, `Sec-CH-UA` Client Hints, versi engine Chromium perangkat, dimensi viewport mobile, dan fitur touch 100% konsisten (standar *browser hygiene*, bukan spoofing); halaman profil TikTok juga secara alami merender layout mobile yang lebih rapi; `TikTokScriptBuilder` tetap menangkap JSON feed melalui hook `fetch`/`XHR`, SSR hydration (`__UNIVERSAL_DATA_FOR_REHYDRATION__`), React Fiber/DOM fallback, serta menyembunyikan prompt "Open in App" (`hideOpenAppPrompts`).
+  - *Kontra:* Jika TikTok menyajikan banner "Open in App" tambahan pada mobile UA, `hideOpenAppPrompts()` menangani penyembunyiannya; bila perangkat tablet/landscape tetap menerima layout desktop, Two-Layer Profile Sidebar removal tetap aktif sebagai *defense-in-depth*.
+
+---
+
+### ADR-005: Proteksi Modal Verifikasi Puzzle pada `TikTokScriptBuilder.kt`
+
+- **Konteks:** Ketika TikTok menampilkan modal verifikasi puzzle putar di atas halaman profil (`/@username`), terdapat tiga potensi gangguan di `TikTokScriptBuilder.kt`:
+  1. `enforceProfileMobileWidth()` tidak memeriksa `isAuthOrVerifyPresent()` di awal fungsi, sehingga saat modal aktif fungsi tersebut tetap berjalan setiap 1.1 detik dan dapat menimpa `width`, `max-width`, atau `transform` (`translateX >= 100` -> `transform: none !important`).
+  2. `isAuthOrVerifyPresent()` belum menyertakan `[id*="captcha"]`, `[class*="captcha"]`, dan `[class*="secsdk-captcha"]`.
+  3. Aturan CSS global profil (`html.feurtok-profile-page *`, `html.feurtok-profile-page button:not([class*="ft-"])`, `html.feurtok-profile-page svg { filter: grayscale(100%) !important; }`) dapat mengubah ukuran elemen puzzle, membulatkan tombol kontrol captcha, atau menghilangkan warna gambar puzzle.
+- **Keputusan:**
+  1. **Deteksi Komprehensif Modal Verifikasi (`isAuthOrVerifyPresent()`):**
+     - Gunakan selector khusus kontainer modal/iframe verifikasi (sengaja **tidak** menggunakan `[class*="verify"]` polos pada deteksi boolean JS agar tidak false-positive pada badge centang biru profil kreator terverifikasi):
+       ```js
+       const VERIFY_MODAL_SELECTOR =
+         '#tiktok-verify-ele, .captcha_verify_container, [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], iframe[src*="captcha"], iframe[src*="verify"]';
+       ```
+     - Pastikan `isAuthOrVerifyPresent()` mengembalikan `true` untuk rute auth (`/login`, `/signup`, `/passport`) atau bila `document.querySelector(VERIFY_MODAL_SELECTOR)` ditemukan di DOM.
+  2. **Early Return Wajib di `enforceProfileMobileWidth()` & Guard Helper DOM (AC-05, EC-02):**
+     - Baris pertama `enforceProfileMobileWidth()`:
+       ```js
+       if (!isProfileRoute(location.pathname)) return;
+       if (isAuthOrVerifyPresent()) return;
+       ```
+     - Di `hideLeftSidebarElement(el)` dan `hideOpenAppPrompts()`: lewati elemen bila `el.closest(VERIFY_MODAL_SELECTOR)` bernilai truthy.
+  3. **Proteksi CSS Modal Verifikasi (`buildCss`):**
+     - Pada `html.feurtok-shell-open body > ...`, tambahkan eksklusi `:not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"])` agar portal verifikasi tidak pernah tersembunyi di transisi tick.
+     - Pada aturan `html.feurtok-profile-page *`, `html.feurtok-profile-page button`, `html.feurtok-search-page button`, `html.feurtok-profile-page svg`, dan `html.feurtok-search-page svg`, tambahkan eksklusi `:not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"])`.
+     - Tambahkan blok proteksi eksplisit di akhir aturan halaman profil/search:
+       ```css
+       #tiktok-verify-ele,
+       .captcha_verify_container,
+       [id*="captcha"],
+       [class*="captcha"],
+       [class*="secsdk-captcha"] {
+         max-width: none !important;
+       }
+       #tiktok-verify-ele *,
+       .captcha_verify_container *,
+       [id*="captcha"] *,
+       [class*="captcha"] *,
+       [class*="secsdk-captcha"] * {
+         filter: none !important;
+       }
+       ```
+       dan jangan pernah menimpa `transform`, `background`, atau `border-radius` di dalam kontainer tersebut (gunakan `:where(...)` + `:not(...)` pada aturan tombol profil sehingga styling asli tombol/slider captcha menang secara alami).
 - **Trade-off:**
-  - *Pro:* Menutup total celah referensi job invalid atau siklus `needs` di semua workflow (termasuk workflow baru yang ditambahkan di masa depan), deterministik 100% di sandbox tanpa dependensi eksternal.
-  - *Kontra:* Fallback parser stdlib dirancang khusus untuk struktur standar GitHub Actions (`jobs:` -> `<job_id>:` -> `needs:`), bukan parser YAML spesifikasi penuh 1.2 (dimitigasi dengan tetap menggunakan `yaml.safe_load` sebagai primary path bila PyYAML terpasang).
+  - *Pro:* Modal puzzle verifikasi TikTok tampil utuh, berwarna penuh, dan interaktif 100% apabila TikTok menampilkannya; sekaligus tidak pernah memicu false-positive pada badge verifikasi kreator.
+  - *Kontra:* Menambah sedikit kompleksitas selector CSS pada `buildCss()`, terkelola bersih melalui konstanta/blok terstruktur.
 
 ---
 
-## 3. Kontrak Antarmuka Script Helper (Tidak Berubah dari v1.0)
+### ADR-006: Pelestarian Arsitektur CI/CD 2-Job & Kebijakan Concurrency/Permissions
 
-### 3.1 `.github/scripts/resolve_release.py`
-Pure functions Python 3 stdlib yang di-import langsung oleh `unittest`:
-- `SEMVER_TAG_RE`, `parse_gradle_version`, `parse_semver_tag`, `compute_next_tag`, `find_previous_tag`, `extract_merged_pr`, `resolve_release_context`, `write_github_outputs`.
+- **Konteks:** Pipeline `.github/workflows/build.yml` dan `.github/workflows/release.yml` (serta skrip `.github/scripts/resolve_release.py`, `.github/scripts/generate_changelog.py`, dan `.github/release.yml`) sudah stabil dan teruji 100% oleh static contract tests + DAG validator `needs`. Sesuai Non-Goal PRD v3.0, kedua workflow tidak diubah; seluruh perubahan kode Android v3.0 wajib tetap lulus seluruh kontrak CI/CD serta kontrak downstream `UpdateChecker.kt` (SemVer ketat `vX.Y.Z` & batas pratinjau 400 karakter).
+- **Matriks Concurrency & Per-Job Permissions Seluruh Workflow (Tersinkronisasi 1:1 dengan Implementasi Final):**
 
-### 3.2 `.github/scripts/generate_changelog.py`
-Pure functions Python 3 stdlib yang di-import langsung oleh `unittest`:
-- `categorize_commits`, `read_sha256_digest`, `render_changelog`.
+  | Workflow | Trigger | Kebijakan `concurrency` | Top-Level `permissions` | Per-Job `permissions` & `needs` | Catatan Verifikasi |
+  |---|---|---|---|---|---|
+  | `.github/workflows/build.yml` | `push` (`main`, `master`), `pull_request` (`main`, `master`), `workflow_dispatch` | `group: build-${{ github.workflow }}-${{ github.ref }}`, `cancel-in-progress: true` | `contents: read` | `build` (`needs: []`): mewarisi `contents: read` | Menjalankan `unittest` -> `testDebugUnitTest` -> `lintDebug` -> `assembleDebug` |
+  | `.github/workflows/release.yml` | `push` (`tags: ['v*']`, `branches: [main, master]`), `workflow_dispatch` (`tag?`, `prerelease?`) | `group: release-feurtok`, `cancel-in-progress: false` | `contents: read` | `prepare` (`needs: []`): `contents: read`, `pull-requests: read` (menjalankan `unittest` 1x); `release` (`needs: prepare`, `if: needs.prepare.outputs.should_release == 'true'`): `contents: write` | 2-job terpadu (`prepare -> release`), zero duplikasi step `unittest`, `sha256sum -c` sebelum `softprops/action-gh-release@v2`; tanpa `pull_request_target` |
 
-*(Catatan: Kedua script tidak perlu dimodifikasi kecuali ditemukan bug selama verifikasi.)*
-
----
-
-## 4. Parallel File Ownership Matrix
-
-Untuk mencegah merge conflict dan menjaga batasan Non-Goal PRD (`proj-3a54c8a8`):
-
-| Role | File yang Dimiliki (Write) | Aturan |
-|---|---|---|
-| `architect` | `ARCHITECTURE.md` | Sumber kebenaran kontrak arsitektur, ADR, dan spesifikasi validator DAG. |
-| `devops` | `.github/workflows/release.yml`, `.github/workflows/build.yml`, `tests/test_devops_contracts.py`, `docs/devops/DEPLOYMENT_LOG.md` | Dilarang memodifikasi `app/**`, file Gradle, atau file milik `qa-tester`. |
-| `qa-tester` | `tests/test_qa_contracts.py`, `docs/qa/QA_REPORT_RELEASE_WORKFLOW.md` | Dilarang memodifikasi `.github/workflows/*` atau kode produksi; hanya memverifikasi dan melaporkan temuan. |
-| **Locked (Read-Only)** | `app/**`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `.github/scripts/**`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD). |
+- **Catatan Trade-off Versi APK:** `app/build.gradle.kts` tetap dikunci (`versionName = "0.1.5"`). Apabila pada proyek mendatang `app/build.gradle.kts` masuk scope rilis, pertimbangkan override via Gradle property `-PversionName` agar `BuildConfig.VERSION_NAME` sinkron 1:1 dengan auto-bump tag tanpa auto-commit CI.
 
 ---
 
-## 5. Kontrak Pengujian Statis (Static Contract Test Matrix v2.0)
+## 4. Parallel File Ownership Matrix (`proj-f1d27a24`)
 
-Seluruh pengujian dijalankan via `python3 -m unittest discover -s tests -v` (zero external pip dependency, 100% PASS). Test baru ditambahkan tanpa menghapus jaminan kontrak v1.0 (SemVer, `UpdateChecker.kt`, changelog 400-char preview, keystore guard, fork-PR safety).
+Pemisahan kepemilikan file ketat agar `mobile` (TASK-02) dan `frontend` (TASK-03) bekerja 100% paralel tanpa merge conflict:
 
-| Target | Cakupan Verifikasi Wajib (`tests/test_devops_contracts.py` & `tests/test_qa_contracts.py`) |
+| Task | Role | File yang Dimiliki (Exclusive Write) | Aturan & Batasan |
+|---|---|---|---|
+| **TASK-01** | `architect` | `ARCHITECTURE.md`, `docs/ARCHITECTURE.md` | Sumber kebenaran kontrak arsitektur, token, hygiene WebView, dan review gates. |
+| **TASK-02** | `mobile` | `app/src/main/java/com/feurtok/app/ui/MonochromeTokens.kt`, `app/src/main/java/com/feurtok/app/MainActivity.kt`, `app/src/main/java/com/feurtok/app/ui/SettingsDialog.kt`, `app/src/main/java/com/feurtok/app/ui/FloatingTimerPill.kt`, `app/src/main/java/com/feurtok/app/ui/ExpressiveSwitch.kt`, `app/src/main/res/values/themes.xml`, `app/src/main/java/com/feurtok/app/core/RequestFilter.kt`, `app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` | Dilarang mengedit `TikTokScriptBuilder.kt`, `docs/DESIGN.md`, `tests/*`, atau `.github/workflows/*`. Unit test `RequestFilterAndScriptTest.kt` mengacu tepat pada kontrak token & guard di ADR-002..005. |
+| **TASK-03** | `frontend` | `app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt`, `docs/DESIGN.md` | Dilarang mengedit file Native UI, `RequestFilter.kt`, `RequestFilterAndScriptTest.kt`, `tests/*`, atau `.github/workflows/*`. Wajib memenuhi kontrak token & guard di ADR-002 & ADR-005 secara persis. |
+| **TASK-04** | `qa-tester` | `tests/test_qa_contracts.py`, `docs/qa/QA_REPORT_MONOCHROME_AND_VERIFY_FIX.md` | Dilarang mengubah kode produksi; pertahankan 100% test CI/CD lama dan tambahkan suite kontrak v3.0 (AC-01..AC-07, EC-01..EC-06). |
+| **TASK-05** | `devops` | `docs/devops/DEPLOYMENT_LOG.md` *(verifikasi read-only atas `tests/test_devops_contracts.py`, `.github/workflows/build.yml`, `.github/workflows/release.yml`)* | Pastikan seluruh `python3 -m unittest discover -s tests -v` lulus 100% dan dokumentasikan instruksi handoff manual Gradle/git/device test. |
+| **Locked (Read-Only)** | — | `app/build.gradle.kts`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `app/src/main/java/com/feurtok/app/web/FeurWebView.kt`, `app/src/main/java/com/feurtok/app/update/UpdateChecker.kt`, `.github/workflows/*`, `.github/scripts/*`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD v3.0). |
+
+---
+
+## 5. Kontrak Pengujian (JVM Unit Tests & Static Contract Test Matrix v3.0)
+
+### 5.1 JVM Unit Tests (`app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` — `mobile`)
+1. **Perbarui assertion lama** `#080A0F` -> `#000000` dan ganti `liquidGlassDarkThemeIncludesTokensBackdropBlurFallbackAndFocusRing()` dengan `pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals()` (assert `--ft-canvas: #000000;`, `--ft-surface: #121212;`, `--ft-surface-elevated: #1C1C1C;`, `--ft-border: #2A2A2A;`, `!contains("backdrop-filter")`, `!contains("-webkit-backdrop-filter")`, `!contains("#080A0F")`, `:focus-visible`).
+2. **Tambahkan `allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass()` (AC-03 & EC-01):**
+   - Assert `shouldBlockSubresource == false` untuk `https://mssdk-va.tiktokv.com/web/report`, `https://mssdk-sg.tiktokv.com/web/common`, `https://verify.tiktok.com/captcha/get`, `https://verify-sg.tiktokv.com/captcha/verify`, `https://sf16-website-login.neutral.ttwstatic.com/obj/verify.js` dengan `blockTelemetry = true` dan `Surface.defaultBlockedSet()`.
+   - Assert `shouldBlockSubresource == true` untuk `https://ads.tiktok.com/?ref=mssdk`, `https://mon-va.tiktokv.com/verify`, `https://ads.tiktok.com/api/ad/fetch`, `https://mon-va.tiktokv.com/monitor_web/collect`.
+3. **Tambahkan `sanitizesUserAgentWithoutWvAndProvidesFallback()` (AC-04 & EC-05):**
+   - Assert `RequestFilter.sanitizeUserAgent(...)` menghapus `"; wv"` dan `Version/4.0`, mempertahankan versi Chrome & token Android asli, serta mengembalikan `FALLBACK_MOBILE_USER_AGENT` bersih saat input `null`/kosong/invalid.
+4. **Tambahkan `profileWidthGuardYieldsToVerificationModals()` (AC-05 & EC-02):**
+   - Assert `buildInjectionScript` memuat `if (isAuthOrVerifyPresent()) return;` di dalam `enforceProfileMobileWidth`, mendeteksi `secsdk-captcha`, `captcha_verify_container`, `#tiktok-verify-ele`, dan `buildCss` mengecualikan kontainer captcha/verify dari override profil.
+5. **Pertahankan 100%** test regresi `profileSidebarRemovalCoversHashedContainersAndComputedStyles()` dan `fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup()` (AC-06).
+
+### 5.2 Static Contract Test Suite (`tests/test_qa_contracts.py` — `qa-tester`)
+Tambahkan kelas test baru di `tests/test_qa_contracts.py` tanpa menghapus satu pun test CI/CD v1.0/v2.0:
+
+| Target | Cakupan Verifikasi Wajib (`python3 -m unittest discover -s tests -v`) |
 |---|---|
-| **AC-01** | `.github/workflows/release.yml` valid YAML, tidak memuat `verify-and-build` maupun guard `startsWith(github.ref, 'refs/tags/v')`, hanya memiliki 2 job (`prepare` -> `release`) dengan `if: needs.prepare.outputs.should_release == 'true'`, serta mempertahankan trigger `push.tags: ['v*']`, `push.branches: [main, master]`, dan `workflow_dispatch`. |
-| **AC-02** | Job `release` pada `.github/workflows/release.yml` mendeklarasikan `permissions` dengan `contents: write` (bukan `contents: read`), sehingga step `Create and push release tag` dan `softprops/action-gh-release@v2` memiliki izin tulis yang sah. |
-| **AC-03** | Step `python3 -m unittest discover -s tests -v` muncul tepat **1 kali** di dalam job `release` (duplikasi dihapus), dan urutan eksekusi tetap: static contract tests -> `./gradlew testDebugUnitTest` -> decode keystore -> `./gradlew assembleRelease` -> `.sha256` -> `generate_changelog.py` -> create/push tag -> `sha256sum -c` -> `softprops/action-gh-release@v2`. |
-| **AC-04** | `.github/workflows/build.yml` memiliki blok `concurrency` dengan `group: build-${{ github.workflow }}-${{ github.ref }}` dan `cancel-in-progress: true` (serta tetap `permissions: contents: read`), sementara `release.yml` tetap mempertahankan `cancel-in-progress: false`. |
-| **AC-05** | Kedua file `tests/test_devops_contracts.py` dan `tests/test_qa_contracts.py` memindai seluruh `.github/workflows/*.yml` dan memvalidasi graf `needs` DAG (keberadaan target job, no self-dependency, acyclic), dilengkapi unit test negatif, dan `python3 -m unittest discover -s tests -v` lulus 100%. |
-| **AC-06** | Tidak ada satu pun file di bawah `app/` atau konfigurasi Gradle yang diubah. |
-| **EC-01** | Validator graf `needs` menolak referensi job tak dikenal (`needs: verify-and-build`, `needs: [prepare, nonexistent]`). |
-| **EC-02** | Validator graf `needs` menolak self-dependency (`release -> release`) dan siklus (`a -> b -> a` / `a -> b -> c -> a`). |
-| **EC-03** | Publikasi `softprops/action-gh-release@v2` tidak dibatasi oleh `startsWith(github.ref, 'refs/tags/v')`; berjalan untuk tag `v*`, merge PR ke `main`/`master`, dan `workflow_dispatch` saat `should_release == 'true'`, dan dilewati saat `should_release != 'true'`. |
-| **EC-04** | Guard least-privilege: job `release` memakai `contents: write`, `build.yml` tetap `contents: read`, tidak ada `pull_request_target` atau secret echo di seluruh workflow. |
-| **EC-05** | Guard concurrency: `build.yml` memakai `cancel-in-progress: true` dengan `github.workflow` + `github.ref`; `release.yml` memakai `cancel-in-progress: false`. |
-| **EC-06** | Guard duplikasi step (job `release` memiliki tepat 1 step `unittest discover -s tests`) & fallback parser graf `needs` Python 3 stdlib teruji langsung pada scalar, inline list, dan multiline list tanpa `PyYAML`. |
+| **AC-01** | `TikTokScriptBuilder.kt` memiliki 0 kemunculan `backdrop-filter` / `-webkit-backdrop-filter` / `#080A0F` / `--ft-glass-`, dan memuat palet solid `#000000`, `#121212`, `#1C1C1C`, `#2A2A2A`. |
+| **AC-02** | Seluruh file Native UI (`MonochromeTokens.kt`, `MainActivity.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`) memiliki 0 kemunculan `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`, `ZeroPaddingLayerDrawable`, `outlineSpotShadowColor`, `outlineAmbientShadowColor`, `#080A0F`, dan memuat palet solid `#000000` / `#121212` / `#1E1E1E` / `#2A2A2A`. |
+| **AC-03 & EC-01** | `RequestFilter.kt` tidak mencantumkan `mssdk` pada `TELEMETRY_HOSTS`, mendefinisikan `isSecurityOrVerificationHost` yang dipanggil di `isAuthOrMediaHost` berdasarkan `host` saja (bukan path/query) untuk `mssdk*`, `verify*`, dan `*.ttwstatic.com`, sambil mempertahankan `ads.tiktok.com` di `AD_HOSTS` dan `mon-va.tiktokv.com` di `TELEMETRY_HOSTS`. |
+| **AC-04 & EC-05** | `MainActivity.kt` memanggil `CookieManager.getInstance().flush()` (via `flushWebViewCookies()`) di `onPageFinished` dan `onPause`, tidak lagi meng-hardcode `X11; Linux x86_64`, menggunakan `WebSettings.getDefaultUserAgent` + `RequestFilter.sanitizeUserAgent` dengan fallback aman tanpa `"; wv"`. |
+| **AC-05 & EC-02** | `TikTokScriptBuilder.kt` memiliki `if (isAuthOrVerifyPresent()) return;` di dalam `enforceProfileMobileWidth()`, mendeteksi `secsdk-captcha`, `captcha_verify_container`, `#tiktok-verify-ele`, `[id*="captcha"]`, `[class*="captcha"]`, serta mengecualikan/melindungi kontainer verifikasi dari override CSS profil & `grayscale(100%)`. |
+| **AC-06** | Regression guard: `containsProfileContent`, `hideLeftSidebarElement`, `grid-template-columns: repeat(3, minmax(0, 1fr))`, `lastShellSignature`, `lastWatchSignature`, `savedGridScrollTop`, `releaseVideoElement`, `ensureShellScrollable` tetap ada di `TikTokScriptBuilder.kt`. |
+| **AC-07 & EC-04 & EC-06** | Kalkulasi rasio kontras WCAG AA (>= 4.5:1) atas pasangan warna solid baru (`#FFFFFF`, `#B3B3B3`, `#8E8E8E` di atas `#000000`/`#121212`/`#1C1C1C`/`#1E1E1E`, dan `#000000` di atas `#FFFFFF`), serta 100% PASS seluruh test CI/CD & DAG `needs` (`test_qa_contracts.py` + `test_devops_contracts.py`). |
+
+---
+
+## 6. Code Review Checklist Gates (System Architect)
+
+Sebelum menyetujui PR dari `mobile` (TASK-02) dan `frontend` (TASK-03):
+- [ ] Nol sisa `backdrop-filter`, `-webkit-backdrop-filter`, `FLAG_BLUR_BEHIND`, `blurBehindRadius`, `setBackgroundBlurRadius`, `ZeroPaddingLayerDrawable`, `outlineSpotShadowColor`, `GLASS_*`, atau `#080A0F` di seluruh file produksi.
+- [ ] Allowlist `isSecurityOrVerificationHost` hanya memeriksa `host` (aman terhadap bypass query/path EC-01) dan tidak pernah membangun mekanisme bypass/solver CAPTCHA.
+- [ ] `CookieManager.getInstance().flush()` dibungkus `try/catch` dan dipanggil pada `onPageFinished` serta `onPause`.
+- [ ] `RequestFilter.sanitizeUserAgent` bebas `"; wv"`, konsisten dengan runtime Android WebView, dan memiliki fallback aman saat `getDefaultUserAgent()` gagal.
+- [ ] `enforceProfileMobileWidth()` langsung return saat `isAuthOrVerifyPresent()` aktif, dan `isAuthOrVerifyPresent()` tidak false-positive pada badge verifikasi kreator.
+- [ ] Seluruh fitur anti-doomscrolling, penghapusan sidebar profil, dan FYP scroll-lock fix terjaga tanpa regresi.
+- [ ] Tidak ada file di luar Parallel File Ownership Matrix yang dimodifikasi; seluruh JVM unit test (`RequestFilterAndScriptTest.kt`) dan Static Contract Tests (`tests/`) lulus 100%.

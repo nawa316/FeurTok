@@ -60,15 +60,13 @@ class FloatingTimerPill(
                 MonochromeTokens.dp(context, 16f),
                 MonochromeTokens.dp(context, 9f),
             )
-            background = MonochromeTokens.glassCardBackground(
+            background = MonochromeTokens.cardBackground(
                 context = context,
-                fillColor = MonochromeTokens.GLASS_FLOAT,
+                fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
                 radiusDp = MonochromeTokens.CORNER_FULL_DP,
-                strokeColor = MonochromeTokens.GLASS_BORDER_STRONG,
+                strokeColor = MonochromeTokens.OUTLINE,
                 strokeWidthDp = 1f,
-                specularTopColor = MonochromeTokens.GLASS_SPECULAR_TOP,
             )
-            MonochromeTokens.applySoftShadow(this, 10f)
             visibility = View.GONE
         }
 

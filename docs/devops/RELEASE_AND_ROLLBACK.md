@@ -30,10 +30,11 @@ Berjalan untuk trigger `push` tag `v*`, merge Pull Request ke `main`/`master`, d
 
 ## 3. Staging Smoke Test Checklist (Pra-Gate #2)
 Unduh `FeurTok-debug-apk` atau `FeurTok-release-artifacts` dari GitHub Actions dan uji di perangkat Android (disarankan API 26–30 dan API 31–35):
-- [ ] **US-1 Profile Full-Width:** Buka `/@username`, pastikan sidebar kiri desktop TikTok tidak terlihat dan grid 3 kolom tampil penuh tanpa scroll horizontal.
+- [ ] **Pure Monochrome Dark (Lightweight & 60fps):** Verifikasi latar `#000000` solid, permukaan `#121212`/`#1C1C1C`/`#1E1E1E` tanpa efek blur/frosted glass, kontras WCAG AA, dan scrolling FYP/SettingsDialog lancar 60fps tanpa lag di API 26–35.
+- [ ] **TikTok Profile Verification Hygiene:** Buka beberapa halaman profil (`/@username`), pastikan cookie sesi tersimpan (`CookieManager.flush()`), frekuensi tantangan verifikasi puzzle berkurang signifikan, dan apabila modal verifikasi puzzle muncul tetap tampil berwarna penuh, tidak terpotong, serta slider putar berfungsi normal.
+- [ ] **US-1 Profile Full-Width:** Pastikan sidebar kiri desktop TikTok tidak terlihat di `/@username` dan grid 3 kolom tampil penuh tanpa scroll horizontal.
 - [ ] **US-2 FYP Scroll Stability:** Buka dan tutup >= 5 video di FYP berturut-turut (termasuk tombol Back Android & "Back to grid"), pastikan scroll vertikal FYP tetap lancar dan posisi scroll terjaga.
-- [ ] **US-3 Liquid Glass Dark Mode:** Verifikasi permukaan frosted glass, border tipis bercahaya, shadow lembut, keterbacaan teks dark mode, dan tidak ada crash pada Android API 26–30 maupun API 31+.
-- [ ] **Anti-Doomscroll Integrity:** Pastikan paginasi FYP, pemblokiran Live/Shop/Ads, dan Unlock Timer berfungsi normal.
+- [ ] **Anti-Doomscroll Integrity:** Pastikan paginasi FYP, pemblokiran Live/Shop/Ads (`ads.tiktok.com`, `mon-va.tiktokv.com`), dan Unlock Timer berfungsi normal.
 
 ---
 

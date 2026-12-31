@@ -56,7 +56,7 @@ class SettingsDialog(
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.ambientCanvasBackground(context)
+            setBackgroundColor(MonochromeTokens.SURFACE)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -100,7 +100,6 @@ class SettingsDialog(
         dialog.setContentView(root)
         dialog.window?.let { window ->
             MonochromeTokens.styleFullscreenWindow(window)
-            MonochromeTokens.applyWindowBlurIfSupported(window, blurBehindRadiusPx = 24)
         }
         dialog.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -153,7 +152,7 @@ class SettingsDialog(
                     MonochromeTokens.dp(context, 16f),
                     MonochromeTokens.dp(context, 8f),
                 )
-                background = MonochromeTokens.glassSurface(
+                background = MonochromeTokens.roundedSurface(
                     context = context,
                     fillColor = MonochromeTokens.SURFACE_CONTAINER,
                     topRadiusDp = MonochromeTokens.CORNER_FULL_DP,
@@ -161,7 +160,6 @@ class SettingsDialog(
                     strokeColor = MonochromeTokens.OUTLINE_VARIANT,
                     strokeWidthDp = 1f,
                 )
-                MonochromeTokens.applySoftShadow(this, 3f)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -208,7 +206,7 @@ class SettingsDialog(
                 context,
                 "Permanent lock is active. Frozen blocks cannot be turned off without reinstalling.",
             ).apply {
-                background = MonochromeTokens.glassCardBackground(
+                background = MonochromeTokens.cardBackground(
                     context = context,
                     fillColor = MonochromeTokens.SURFACE_CONTAINER_HIGH,
                     radiusDp = MonochromeTokens.CORNER_M_DP,
@@ -228,7 +226,6 @@ class SettingsDialog(
                     bottomMargin = MonochromeTokens.dp(context, 8f)
                 }
             }
-            MonochromeTokens.applySoftShadow(lockBanner, 4f)
             bodyContainer.addView(lockBanner)
         }
 
@@ -440,11 +437,11 @@ class SettingsDialog(
         val remMs = timer.effectiveRemainingMs(now)
         val statusCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = MonochromeTokens.glassCardBackground(
+            background = MonochromeTokens.cardBackground(
                 context = context,
-                fillColor = MonochromeTokens.GLASS_FILL_ELEVATED,
+                fillColor = MonochromeTokens.SURFACE_CONTAINER,
                 radiusDp = MonochromeTokens.CORNER_L_DP,
-                strokeColor = MonochromeTokens.OUTLINE,
+                strokeColor = MonochromeTokens.OUTLINE_VARIANT,
                 strokeWidthDp = 1f,
             )
             setPadding(
@@ -454,7 +451,6 @@ class SettingsDialog(
                 MonochromeTokens.dp(context, 18f),
             )
         }
-        MonochromeTokens.applySoftShadow(statusCard, 6f)
         statusCard.addView(
             MonochromeTokens.makeTitleLarge(context, "${UnlockTimerManager.formatDuration(remMs)} remaining")
         )
@@ -584,11 +580,11 @@ class SettingsDialog(
         val previewBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = MonochromeTokens.glassCardBackground(
+            background = MonochromeTokens.cardBackground(
                 context = context,
-                fillColor = MonochromeTokens.GLASS_CHROME,
+                fillColor = MonochromeTokens.SURFACE_CONTAINER,
                 radiusDp = MonochromeTokens.CORNER_XL_DP,
-                strokeColor = MonochromeTokens.OUTLINE,
+                strokeColor = MonochromeTokens.OUTLINE_VARIANT,
                 strokeWidthDp = 1f,
             )
             setPadding(
@@ -598,7 +594,6 @@ class SettingsDialog(
                 MonochromeTokens.dp(context, 10f),
             )
         }
-        MonochromeTokens.applySoftShadow(previewBar, 6f)
         for (tab in snap.visibleTabs()) {
             val isLanding = tab == snap.effectiveLandingTab()
             previewBar.addView(
@@ -703,7 +698,7 @@ class SettingsDialog(
             MonochromeTokens.makeSwitchRow(
                 context = context,
                 title = "Force pure dark",
-                summary = "Override TikTok surfaces with deep #080A0F obsidian dark backgrounds",
+                summary = "Override TikTok surfaces with pure #000000 black backgrounds",
                 initialChecked = snap.forcePureDark,
             ) { checked ->
                 config.setForcePureDark(checked)

@@ -1037,5 +1037,615 @@ jobs:
         )
 
 
+# ======================================================================
+# v3.0 Static Contract Tests: Pure Monochrome Dark & Verify Modal Fix
+# ======================================================================
+
+ANDROID_SRC_ROOT = ROOT / "app" / "src" / "main"
+JAVA_ROOT = ANDROID_SRC_ROOT / "java" / "com" / "feurtok" / "app"
+NATIVE_UI_FILES = {
+    "MonochromeTokens.kt": JAVA_ROOT / "ui" / "MonochromeTokens.kt",
+    "MainActivity.kt": JAVA_ROOT / "MainActivity.kt",
+    "SettingsDialog.kt": JAVA_ROOT / "ui" / "SettingsDialog.kt",
+    "FloatingTimerPill.kt": JAVA_ROOT / "ui" / "FloatingTimerPill.kt",
+    "ExpressiveSwitch.kt": JAVA_ROOT / "ui" / "ExpressiveSwitch.kt",
+    "themes.xml": ANDROID_SRC_ROOT / "res" / "values" / "themes.xml",
+}
+REQUEST_FILTER_FILE = JAVA_ROOT / "core" / "RequestFilter.kt"
+SCRIPT_BUILDER_FILE = JAVA_ROOT / "core" / "TikTokScriptBuilder.kt"
+JVM_UNIT_TEST_FILE = (
+    ROOT / "app" / "src" / "test" / "java" / "com" / "feurtok" / "app" / "core" / "RequestFilterAndScriptTest.kt"
+)
+DESIGN_DOC_FILE = ROOT / "docs" / "DESIGN.md"
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) == 8:
+        cleaned = cleaned[2:]  # strip ARGB alpha prefix
+    if len(cleaned) != 6:
+        raise ValueError(f"Unsupported hex color: {hex_color!r}")
+    return int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16)
+
+
+def _relative_luminance(hex_color: str) -> float:
+    def _channel(c: int) -> float:
+        srgb = c / 255.0
+        return srgb / 12.92 if srgb <= 0.03928 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    r, g, b = _hex_to_rgb(hex_color)
+    return 0.2126 * _channel(r) + 0.7152 * _channel(g) + 0.0722 * _channel(b)
+
+
+def _wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _extract_kotlin_block(source: str, anchor: str) -> str:
+    """Extract a balanced brace/paren block starting at `anchor`."""
+    start = source.find(anchor)
+    if start == -1:
+        raise ValueError(f"Anchor not found: {anchor!r}")
+    open_ch = None
+    close_ch = None
+    open_idx = -1
+    for idx in range(start + len(anchor), len(source)):
+        ch = source[idx]
+        if ch in "{(":
+            open_ch = ch
+            close_ch = "}" if ch == "{" else ")"
+            open_idx = idx
+            break
+    if open_idx == -1 or open_ch is None or close_ch is None:
+        raise ValueError(f"No opening delimiter found after {anchor!r}")
+    depth = 0
+    for idx in range(open_idx, len(source)):
+        ch = source[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return source[start : idx + 1]
+    raise ValueError(f"Unbalanced block for {anchor!r}")
+
+
+def _mirror_is_security_or_verification_host(host: str) -> bool:
+    """Mirror of RequestFilter.isSecurityOrVerificationHost(host) (host-only)."""
+    h = host.lower()
+    return (
+        h == "ttwstatic.com"
+        or h.endswith(".ttwstatic.com")
+        or (
+            (
+                h == "mssdk.tiktokv.com"
+                or h == "mssdk.tiktok.com"
+                or h.startswith("mssdk-")
+                or h.startswith("mssdk.")
+            )
+            and (h.endswith(".tiktokv.com") or h.endswith(".tiktok.com"))
+        )
+        or (
+            (
+                h == "verify.tiktok.com"
+                or h == "verify.tiktokv.com"
+                or h.startswith("verify-")
+                or h.startswith("verify.")
+            )
+            and (h.endswith(".tiktok.com") or h.endswith(".tiktokv.com"))
+        )
+    )
+
+
+def _mirror_sanitize_user_agent(raw_ua: str | None, fallback_ua: str) -> str:
+    """Mirror of RequestFilter.sanitizeUserAgent(rawUa)."""
+    if raw_ua is None:
+        return fallback_ua
+    cleaned = re.sub(r";\s*wv\b", "", raw_ua, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bVersion/\d+(?:\.\d+)*\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if cleaned and "Mozilla/" in cleaned:
+        return cleaned
+    return fallback_ua
+
+
+class TestQAMonochromeAndVerifyFixContracts(unittest.TestCase):
+    """QA verification for PRD v3.0 AC-01..AC-07 and EC-01..EC-06."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.native_sources = {
+            name: path.read_text(encoding="utf-8")
+            for name, path in NATIVE_UI_FILES.items()
+        }
+        cls.request_filter = REQUEST_FILTER_FILE.read_text(encoding="utf-8")
+        cls.script_builder = SCRIPT_BUILDER_FILE.read_text(encoding="utf-8")
+        cls.jvm_tests = JVM_UNIT_TEST_FILE.read_text(encoding="utf-8")
+        cls.design_doc = DESIGN_DOC_FILE.read_text(encoding="utf-8")
+
+    # ------------------------------------------------------------------
+    # AC-01: Zero backdrop-filter & Pure Monochrome Dark in WebView CSS
+    # ------------------------------------------------------------------
+    def test_v3_ac01_webview_pure_monochrome_zero_backdrop_filter(self) -> None:
+        for forbidden in (
+            "backdrop-filter",
+            "-webkit-backdrop-filter",
+            "--ft-glass-",
+            "--ft-canvas-ambient",
+            "#080A0F",
+            "#080a0f",
+            "radial-gradient",
+            "box-shadow",
+        ):
+            self.assertNotIn(
+                forbidden,
+                self.script_builder,
+                f"TikTokScriptBuilder.kt must not contain heavy Liquid Glass token: {forbidden}",
+            )
+
+        for required in (
+            "--ft-canvas: #000000;",
+            "--ft-surface: #121212;",
+            "--ft-surface-elevated: #1C1C1C;",
+            "--ft-border: #2A2A2A;",
+            "--ft-text-primary: #FFFFFF;",
+            "--ft-text-secondary: #B3B3B3;",
+            "--ft-primary: #FFFFFF;",
+            "--ft-on-primary: #000000;",
+            "background-color:#000000!important;color:#FFFFFF!important;",
+            "--tux-colorBGPrimary: #000000 !important;",
+            ":focus-visible",
+        ):
+            self.assertIn(
+                required,
+                self.script_builder,
+                f"TikTokScriptBuilder.kt missing Pure Monochrome Dark token: {required}",
+            )
+
+    # ------------------------------------------------------------------
+    # AC-02: Native UI Pure Monochrome Dark & zero blur / heavy layers
+    # ------------------------------------------------------------------
+    def test_v3_ac02_native_ui_pure_monochrome_zero_blur_and_heavy_layers(self) -> None:
+        forbidden_native = (
+            "FLAG_BLUR_BEHIND",
+            "blurBehindRadius",
+            "setBackgroundBlurRadius",
+            "ZeroPaddingLayerDrawable",
+            "LayerDrawable",
+            "outlineSpotShadowColor",
+            "outlineAmbientShadowColor",
+            "applyWindowBlurIfSupported",
+            "applySoftShadow",
+            "glassSurface",
+            "glassCardBackground",
+            "glassChromeBarBackground",
+            "ambientCanvasBackground",
+            "GLASS_",
+            "specularPaint",
+            "#080A0F",
+            "#080a0f",
+            "Liquid Glass",
+        )
+        for filename, content in self.native_sources.items():
+            for token in forbidden_native:
+                self.assertNotIn(
+                    token,
+                    content,
+                    f"{filename} must not contain Liquid Glass / blur symbol: {token}",
+                )
+
+        tokens_kt = self.native_sources["MonochromeTokens.kt"]
+        for expected in (
+            "const val SURFACE: Int = 0xFF000000.toInt()",
+            "const val SURFACE_CONTAINER: Int = 0xFF121212.toInt()",
+            "const val SURFACE_CONTAINER_HIGH: Int = 0xFF1E1E1E.toInt()",
+            "const val OUTLINE_VARIANT: Int = 0xFF2A2A2A.toInt()",
+            "const val OUTLINE: Int = 0xFF444444.toInt()",
+            "const val ON_SURFACE: Int = 0xFFFFFFFF.toInt()",
+            "const val ON_SURFACE_VARIANT: Int = 0xFFB3B3B3.toInt()",
+            "const val PRIMARY: Int = 0xFFFFFFFF.toInt()",
+            "const val ON_PRIMARY: Int = 0xFF000000.toInt()",
+        ):
+            self.assertIn(expected, tokens_kt)
+
+        themes_xml = self.native_sources["themes.xml"]
+        self.assertIn('<item name="android:windowBackground">#000000</item>', themes_xml)
+        self.assertIn('<item name="android:colorBackground">#000000</item>', themes_xml)
+        self.assertIn('<item name="android:textColorPrimary">#FFFFFF</item>', themes_xml)
+        self.assertIn('<item name="android:textColorSecondary">#B3B3B3</item>', themes_xml)
+
+    # ------------------------------------------------------------------
+    # AC-03: RequestFilter allowlist for mssdk / verify / ttwstatic
+    # ------------------------------------------------------------------
+    def test_v3_ac03_request_filter_allows_security_and_verification_hosts(self) -> None:
+        telemetry_block = _extract_kotlin_block(self.request_filter, "private val TELEMETRY_HOSTS = setOf")
+        ad_block = _extract_kotlin_block(self.request_filter, "private val AD_HOSTS = setOf")
+        self.assertNotIn("mssdk", telemetry_block.lower())
+        self.assertNotIn("mssdk", ad_block.lower())
+        self.assertIn('"ads.tiktok.com"', ad_block)
+        self.assertIn('"mon-va.tiktokv.com"', telemetry_block)
+
+        sec_block = _extract_kotlin_block(
+            self.request_filter, "fun isSecurityOrVerificationHost(host: String): Boolean"
+        )
+        for token in (
+            "ttwstatic.com",
+            ".ttwstatic.com",
+            "mssdk.tiktokv.com",
+            "mssdk-",
+            "verify.tiktok.com",
+            "verify.tiktokv.com",
+            "verify-",
+        ):
+            self.assertIn(token, sec_block)
+
+        auth_media_block = _extract_kotlin_block(
+            self.request_filter, "private fun isAuthOrMediaHost(host: String): Boolean"
+        )
+        self.assertIn("if (isSecurityOrVerificationHost(host)) return true", auth_media_block)
+
+        # MainActivity must keep verification host navigations inside WebView
+        main_kt = self.native_sources["MainActivity.kt"]
+        self.assertIn("!RequestFilter.isSecurityOrVerificationHost(host)", main_kt)
+
+        # Ethical guardrail: zero CAPTCHA solver or auto-bypass logic
+        for forbidden_ethics in ("solveCaptcha", "bypassCaptcha", "autoSolve", "captchaSolver"):
+            self.assertNotIn(forbidden_ethics, self.request_filter)
+            self.assertNotIn(forbidden_ethics, self.script_builder)
+            self.assertNotIn(forbidden_ethics, main_kt)
+
+    # ------------------------------------------------------------------
+    # AC-04: CookieManager.flush() lifecycle & clean User-Agent hygiene
+    # ------------------------------------------------------------------
+    def test_v3_ac04_cookie_flush_and_clean_user_agent_hygiene(self) -> None:
+        main_kt = self.native_sources["MainActivity.kt"]
+
+        # Safe flush helper wrapped in try/catch
+        flush_helper = _extract_kotlin_block(main_kt, "private fun flushWebViewCookies()")
+        self.assertIn("try {", flush_helper)
+        self.assertIn("CookieManager.getInstance().flush()", flush_helper)
+        self.assertIn("catch", flush_helper)
+
+        # Called in both onPause and onPageFinished
+        on_pause_block = _extract_kotlin_block(main_kt, "override fun onPause()")
+        self.assertIn("flushWebViewCookies()", on_pause_block)
+
+        on_page_finished_block = _extract_kotlin_block(
+            main_kt, "override fun onPageFinished(view: WebView?, url: String?)"
+        )
+        self.assertIn("flushWebViewCookies()", on_page_finished_block)
+
+        # No hardcoded desktop Linux UA; uses real WebView UA sanitized via RequestFilter
+        self.assertNotIn("X11; Linux x86_64", main_kt)
+        self.assertIn("WebSettings.getDefaultUserAgent(this)", main_kt)
+        self.assertIn("RequestFilter.sanitizeUserAgent(rawUa)", main_kt)
+
+    # ------------------------------------------------------------------
+    # AC-05: Verification modal early-return & CSS/DOM protection
+    # ------------------------------------------------------------------
+    def test_v3_ac05_verify_modal_protection_in_script_builder(self) -> None:
+        enforce_block = _extract_kotlin_block(
+            self.script_builder, "function enforceProfileMobileWidth()"
+        )
+        idx_profile_guard = enforce_block.index("if (!isProfileRoute(location.pathname)) return;")
+        idx_verify_guard = enforce_block.index("if (isAuthOrVerifyPresent()) return;")
+        idx_try = enforce_block.index("try {")
+        self.assertTrue(
+            idx_profile_guard < idx_verify_guard < idx_try,
+            "enforceProfileMobileWidth() must early-return on isAuthOrVerifyPresent() before touching DOM",
+        )
+
+        # Comprehensive VERIFY_MODAL_SELECTOR without bare [class*="verify"] false-positive
+        m_sel = re.search(r"const VERIFY_MODAL_SELECTOR\s*=\s*\n?\s*'([^']+)';", self.script_builder)
+        self.assertIsNotNone(m_sel, "VERIFY_MODAL_SELECTOR constant not found")
+        selector_value = m_sel.group(1)
+        for expected_sel in (
+            "#tiktok-verify-ele",
+            ".captcha_verify_container",
+            '[id*="captcha"]',
+            '[class*="captcha"]',
+            '[class*="secsdk-captcha"]',
+            'iframe[src*="captcha"]',
+            'iframe[src*="verify"]',
+        ):
+            self.assertIn(expected_sel, selector_value)
+        self.assertNotIn(
+            '[class*="verify"]',
+            selector_value,
+            "VERIFY_MODAL_SELECTOR must not match creator verified badges via bare [class*=\"verify\"]",
+        )
+
+        # DOM helpers must skip elements inside verification modals
+        hide_sidebar_block = _extract_kotlin_block(
+            self.script_builder, "function hideLeftSidebarElement(el)"
+        )
+        self.assertIn("el.closest(VERIFY_MODAL_SELECTOR)", hide_sidebar_block)
+
+        hide_open_app_block = _extract_kotlin_block(
+            self.script_builder, "function hideOpenAppPrompts()"
+        )
+        self.assertIn("el.closest(VERIFY_MODAL_SELECTOR)", hide_open_app_block)
+
+    # ------------------------------------------------------------------
+    # AC-06: Zero regression on profile sidebar removal & FYP scroll-lock
+    # ------------------------------------------------------------------
+    def test_v3_ac06_zero_regression_profile_sidebar_and_fyp_scroll_lock(self) -> None:
+        # Profile sidebar removal & 3-column mobile profile grid
+        for token in (
+            '[data-e2e="nav-sidebar"]',
+            '[data-e2e="side-nav"]',
+            '[class*="SideNav"]',
+            '[class*="Sider"]',
+            '[class*="LeftBar"]',
+            'html.feurtok-profile-page aside:not(.ft-watch-aside)',
+            'html.feurtok-profile-page nav:not([role="tablist"])',
+            "grid-template-columns: repeat(3, minmax(0, 1fr)) !important;",
+            "function containsProfileContent(el)",
+            "function hideLeftSidebarElement(el)",
+            "window.getComputedStyle",
+        ):
+            self.assertIn(token, self.script_builder, f"Profile sidebar fix regression: missing {token}")
+
+        # FYP scroll-lock fix & decoder cleanup
+        for token in (
+            "lastShellSignature",
+            "lastWatchSignature",
+            "savedGridScrollTop",
+            "function releaseVideoElement(v)",
+            "v.removeAttribute('src')",
+            "function ensureShellScrollable(shell)",
+            "touch-action: pan-y !important;",
+            "overscroll-behavior-y: contain !important;",
+            "height: 100% !important;",
+            "requestAnimationFrame",
+        ):
+            self.assertIn(token, self.script_builder, f"FYP scroll-lock fix regression: missing {token}")
+
+    # ------------------------------------------------------------------
+    # EC-01: Host-only allowlist prevents ad/telemetry bypass via path/query
+    # ------------------------------------------------------------------
+    def test_v3_ec01_negative_allowlist_host_only_prevents_ad_telemetry_bypass(self) -> None:
+        subresource_block = _extract_kotlin_block(
+            self.request_filter,
+            "fun shouldBlockSubresource(",
+        )
+        self.assertIn("if (isAuthOrMediaHost(host)) return false", subresource_block)
+        self.assertNotIn("isSecurityOrVerificationHost(rawUrl", subresource_block)
+        self.assertNotIn("isSecurityOrVerificationHost(path", subresource_block)
+
+        # Positive allowlist cases
+        for host in (
+            "mssdk-va.tiktokv.com",
+            "mssdk-sg.tiktokv.com",
+            "mssdk.tiktokv.com",
+            "verify.tiktok.com",
+            "verify-sg.tiktokv.com",
+            "sf16-website-login.neutral.ttwstatic.com",
+            "ttwstatic.com",
+        ):
+            self.assertTrue(
+                _mirror_is_security_or_verification_host(host),
+                f"Expected security/verification host to be allowed: {host}",
+            )
+
+        # Negative spoof / ad / telemetry host cases
+        for blocked_host in (
+            "ads.tiktok.com",
+            "mon-va.tiktokv.com",
+            "ads-verify.tiktok.com",
+            "fakemssdk.tiktokv.com",
+            "verify.evil.com",
+            "mssdk-va.evil.com",
+            "evil-ttwstatic.com",
+        ):
+            self.assertFalse(
+                _mirror_is_security_or_verification_host(blocked_host),
+                f"Host must NOT match security/verification allowlist: {blocked_host}",
+            )
+
+    # ------------------------------------------------------------------
+    # EC-02: Verification modal CSS & DOM isolation on Profile pages
+    # ------------------------------------------------------------------
+    def test_v3_ec02_verify_modal_css_and_js_isolation_on_profile(self) -> None:
+        # Shell-open overlay hides TikTok root but excludes verification portals
+        self.assertIn(
+            'html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"])',
+            self.script_builder,
+        )
+
+        # Profile wildcard max-width, button pill override, and SVG grayscale exclude captcha/verify
+        self.assertIn(
+            'html.feurtok-profile-page :where(*):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"])',
+            self.script_builder,
+        )
+        self.assertIn(
+            'html.feurtok-profile-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele)',
+            self.script_builder,
+        )
+        self.assertIn(
+            'html.feurtok-profile-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg)',
+            self.script_builder,
+        )
+
+        # Explicit protection block preserves puzzle dimensions and full colors
+        self.assertIn("max-width: none !important;", self.script_builder)
+        self.assertIn("filter: none !important;", self.script_builder)
+
+    # ------------------------------------------------------------------
+    # EC-03: Zero leftover Liquid Glass / blur tokens across all UI code
+    # ------------------------------------------------------------------
+    def test_v3_ec03_no_liquid_glass_tokens_across_all_ui_files(self) -> None:
+        all_ui_files = dict(self.native_sources)
+        all_ui_files["TikTokScriptBuilder.kt"] = self.script_builder
+
+        banned = (
+            "backdrop-filter",
+            "-webkit-backdrop-filter",
+            "FLAG_BLUR_BEHIND",
+            "blurBehindRadius",
+            "setBackgroundBlurRadius",
+            "ZeroPaddingLayerDrawable",
+            "outlineSpotShadowColor",
+            "#080A0F",
+            "#080a0f",
+            "--ft-glass-",
+        )
+        for filename, source in all_ui_files.items():
+            for token in banned:
+                self.assertNotIn(token, source, f"EC-03 violation: {token!r} found in {filename}")
+
+    # ------------------------------------------------------------------
+    # EC-04: Programmatic WCAG AA (>= 4.5:1) contrast ratio verification
+    # ------------------------------------------------------------------
+    def test_v3_ec04_wcag_aa_contrast_ratios_for_monochrome_tokens(self) -> None:
+        tokens_kt = self.native_sources["MonochromeTokens.kt"]
+        native_colors = {
+            m.group(1): f"#{m.group(2)}"
+            for m in re.finditer(r"const val (\w+):\s*Int\s*=\s*0xFF([0-9A-Fa-f]{6})\.toInt\(\)", tokens_kt)
+        }
+        for key in (
+            "SURFACE",
+            "SURFACE_CONTAINER",
+            "SURFACE_CONTAINER_HIGH",
+            "ON_SURFACE",
+            "ON_SURFACE_VARIANT",
+            "ON_SURFACE_MUTED",
+            "PRIMARY",
+            "ON_PRIMARY",
+        ):
+            self.assertIn(key, native_colors, f"Missing native color token {key}")
+
+        native_pairs = [
+            ("ON_SURFACE", "SURFACE"),
+            ("ON_SURFACE", "SURFACE_CONTAINER"),
+            ("ON_SURFACE", "SURFACE_CONTAINER_HIGH"),
+            ("ON_SURFACE_VARIANT", "SURFACE"),
+            ("ON_SURFACE_VARIANT", "SURFACE_CONTAINER"),
+            ("ON_SURFACE_VARIANT", "SURFACE_CONTAINER_HIGH"),
+            ("ON_SURFACE_MUTED", "SURFACE"),
+            ("ON_SURFACE_MUTED", "SURFACE_CONTAINER"),
+            ("ON_PRIMARY", "PRIMARY"),
+        ]
+        for fg_name, bg_name in native_pairs:
+            ratio = _wcag_contrast_ratio(native_colors[fg_name], native_colors[bg_name])
+            self.assertGreaterEqual(
+                ratio,
+                4.5,
+                f"Native WCAG AA contrast failure: {fg_name} ({native_colors[fg_name]}) on "
+                f"{bg_name} ({native_colors[bg_name]}) = {ratio:.2f}:1 < 4.5:1",
+            )
+
+        css_colors = {
+            m.group(1): m.group(2)
+            for m in re.finditer(r"(--ft-[a-z0-9-]+):\s*(#[0-9A-Fa-f]{6});", self.script_builder)
+        }
+        for key in (
+            "--ft-canvas",
+            "--ft-surface",
+            "--ft-surface-elevated",
+            "--ft-text-primary",
+            "--ft-text-secondary",
+            "--ft-text-muted",
+            "--ft-primary",
+            "--ft-on-primary",
+        ):
+            self.assertIn(key, css_colors, f"Missing CSS color token {key}")
+
+        css_pairs = [
+            ("--ft-text-primary", "--ft-canvas"),
+            ("--ft-text-primary", "--ft-surface"),
+            ("--ft-text-primary", "--ft-surface-elevated"),
+            ("--ft-text-secondary", "--ft-canvas"),
+            ("--ft-text-secondary", "--ft-surface"),
+            ("--ft-text-secondary", "--ft-surface-elevated"),
+            ("--ft-text-muted", "--ft-canvas"),
+            ("--ft-text-muted", "--ft-surface"),
+            ("--ft-on-primary", "--ft-primary"),
+        ]
+        for fg_name, bg_name in css_pairs:
+            ratio = _wcag_contrast_ratio(css_colors[fg_name], css_colors[bg_name])
+            self.assertGreaterEqual(
+                ratio,
+                4.5,
+                f"WebView WCAG AA contrast failure: {fg_name} ({css_colors[fg_name]}) on "
+                f"{bg_name} ({css_colors[bg_name]}) = {ratio:.2f}:1 < 4.5:1",
+            )
+
+    # ------------------------------------------------------------------
+    # EC-05: User-Agent fallback & sanitization safety
+    # ------------------------------------------------------------------
+    def test_v3_ec05_user_agent_fallback_and_sanitization_safety(self) -> None:
+        m_fallback = re.search(
+            r'const val FALLBACK_MOBILE_USER_AGENT\s*=\s*"([^"]+)"',
+            self.request_filter,
+        )
+        self.assertIsNotNone(m_fallback, "FALLBACK_MOBILE_USER_AGENT not found in RequestFilter.kt")
+        fallback_ua = m_fallback.group(1)
+        self.assertIn("Mozilla/", fallback_ua)
+        self.assertIn("Android", fallback_ua)
+        self.assertNotIn("; wv", fallback_ua)
+
+        # Verify MainActivity wraps WebSettings.getDefaultUserAgent in try/catch
+        main_kt = self.native_sources["MainActivity.kt"]
+        self.assertRegex(
+            main_kt,
+            r"try\s*\{\s*WebSettings\.getDefaultUserAgent\(this\)\s*\}\s*catch",
+        )
+
+        # Verify sanitization behavior across normal and edge-case inputs
+        sample_wv_ua = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
+        )
+        sanitized = _mirror_sanitize_user_agent(sample_wv_ua, fallback_ua)
+        self.assertNotIn("; wv", sanitized)
+        self.assertNotIn("Version/4.0", sanitized)
+        self.assertIn("Android 14", sanitized)
+        self.assertIn("Chrome/131.0.6778.200", sanitized)
+
+        for bad_input in (None, "", "   ", "corrupted-ua-without-prefix"):
+            self.assertEqual(
+                _mirror_sanitize_user_agent(bad_input, fallback_ua),
+                fallback_ua,
+                f"Expected fallback UA for invalid input: {bad_input!r}",
+            )
+
+    # ------------------------------------------------------------------
+    # EC-06 & AC-07: JVM unit tests alignment & CI workflow readiness
+    # ------------------------------------------------------------------
+    def test_v3_ec06_jvm_unit_test_and_ci_workflow_readiness(self) -> None:
+        # JVM unit test suite covers all v3.0 contracts and regressions
+        for expected_test in (
+            "fun profileSidebarRemovalCoversHashedContainersAndComputedStyles()",
+            "fun fypScrollLockFixIncludesSignatureDiffingScrollRestoreAndDecoderCleanup()",
+            "fun pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals()",
+            "fun allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass()",
+            "fun sanitizesUserAgentWithoutWvAndProvidesFallback()",
+            "fun profileWidthGuardYieldsToVerificationModals()",
+        ):
+            self.assertIn(
+                expected_test,
+                self.jvm_tests,
+                f"RequestFilterAndScriptTest.kt missing required JVM test: {expected_test}",
+            )
+
+        # Design doc synchronized with Pure Monochrome Dark & verification modal spec
+        self.assertIn("Pure Monochrome Dark", self.design_doc)
+        self.assertIn("Verification Modal Integrity", self.design_doc)
+
+        # All GitHub Actions workflows remain valid DAGs with zero regression
+        for wf_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf_path.read_text(encoding="utf-8")
+            job_needs = extract_workflow_job_needs(text)
+            self.assertEqual(
+                validate_needs_dag(job_needs, wf_path.name),
+                [],
+                f"CI workflow regression in {wf_path.name}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

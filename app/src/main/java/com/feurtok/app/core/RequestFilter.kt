@@ -15,6 +15,9 @@ sealed class NavigationDecision {
  */
 object RequestFilter {
 
+    const val FALLBACK_MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     private val AD_HOSTS = setOf(
         "ads.tiktok.com",
         "ads-sg.tiktok.com",
@@ -48,7 +51,6 @@ object RequestFilter {
         "log-sg.tiktokv.com",
         "log.tiktokv.com",
         "rtlog.tiktokv.com",
-        "mssdk-va.tiktokv.com",
         "google-analytics.com",
         "www.google-analytics.com",
         "ssl.google-analytics.com",
@@ -240,6 +242,42 @@ object RequestFilter {
             (h.endsWith(".google.com") && h.startsWith("accounts."))
     }
 
+    /**
+     * Cleans Android WebView's default User-Agent by stripping embedded WebView markers
+     * (`; wv` and `Version/X.Y`) while preserving the device's real Android & Chromium
+     * fingerprint so TikTok's security checks see consistent client hints.
+     */
+    fun sanitizeUserAgent(rawUa: String?): String {
+        val cleaned = rawUa
+            ?.replace(Regex(";\\s*wv\\b", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("\\bVersion/\\d+(?:\\.\\d+)*\\s*", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("\\s{2,}"), " ")
+            ?.trim()
+            .orEmpty()
+        return if (cleaned.isNotBlank() && cleaned.contains("Mozilla/")) {
+            cleaned
+        } else {
+            FALLBACK_MOBILE_USER_AGENT
+        }
+    }
+
+    /**
+     * Host-only allowlist for TikTok web integrity SDK (`mssdk*`), official verification
+     * endpoints (`verify*`), and static web assets (`*.ttwstatic.com`).
+     * Never inspects path or query so ad/telemetry URLs cannot bypass filtering.
+     */
+    fun isSecurityOrVerificationHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "ttwstatic.com" ||
+            h.endsWith(".ttwstatic.com") ||
+            ((h == "mssdk.tiktokv.com" || h == "mssdk.tiktok.com" ||
+                h.startsWith("mssdk-") || h.startsWith("mssdk.")) &&
+                (h.endsWith(".tiktokv.com") || h.endsWith(".tiktok.com"))) ||
+            ((h == "verify.tiktok.com" || h == "verify.tiktokv.com" ||
+                h.startsWith("verify-") || h.startsWith("verify.")) &&
+                (h.endsWith(".tiktok.com") || h.endsWith(".tiktokv.com")))
+    }
+
     fun isFypPath(path: String): Boolean {
         val clean = path.lowercase().trimEnd('/')
         return clean.isEmpty() || clean == "/foryou" || clean == "/en" || clean == "/id"
@@ -252,6 +290,7 @@ object RequestFilter {
 
     private fun isAuthOrMediaHost(host: String): Boolean {
         if (isAuthHost(host)) return true
+        if (isSecurityOrVerificationHost(host)) return true
         return host.endsWith(".tiktokcdn.com") ||
             host.endsWith(".tiktokcdn-us.com") ||
             host.endsWith(".tiktokcdn-eu.com") ||

@@ -80,11 +80,11 @@ class RequestFilterAndScriptTest {
         assertTrue(css.contains("#feurtok-watch-shell"))
         assertTrue(css.contains("html.feurtok-shell-open"))
         assertTrue(css.contains("overflow-x: hidden !important;"))
-        assertTrue(css.contains("#080A0F"))
+        assertTrue(css.contains("#000000"))
         assertTrue(css.contains("html.feurtok-search-page"))
         assertTrue(css.contains("html.feurtok-profile-page"))
         assertTrue(css.contains("html.feurtok-login-page"))
-        assertTrue(css.contains("--tux-colorBGPrimary: #080A0F"))
+        assertTrue(css.contains("--tux-colorBGPrimary: #000000"))
         assertTrue(css.contains("a[href^=\"/live\"]"))
         assertFalse(css.contains("[data-e2e=\"comment-list\"]"))
 
@@ -168,25 +168,83 @@ class RequestFilterAndScriptTest {
     }
 
     @Test
-    fun liquidGlassDarkThemeIncludesTokensBackdropBlurFallbackAndFocusRing() {
+    fun pureMonochromeDarkThemeEliminatesBackdropBlurAndProtectsVerifyModals() {
         val cssDark = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
         val cssLightHost = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = false)
 
         for (css in listOf(cssDark, cssLightHost)) {
-            assertTrue(css.contains("--ft-canvas: #080A0F;"))
-            assertTrue(css.contains("--ft-glass-bg:"))
-            assertTrue(css.contains("--ft-glass-bg-elevated:"))
-            assertTrue(css.contains("--ft-glass-border:"))
-            assertTrue(css.contains("--ft-glass-highlight:"))
-            assertTrue(css.contains("backdrop-filter:"))
-            assertTrue(css.contains("-webkit-backdrop-filter:"))
-            assertTrue(css.contains("inset 0 1px 0"))
-            assertTrue(css.contains("@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))"))
+            assertTrue(css.contains("--ft-canvas: #000000;"))
+            assertTrue(css.contains("--ft-surface: #121212;"))
+            assertTrue(css.contains("--ft-surface-elevated: #1C1C1C;"))
+            assertTrue(css.contains("--ft-border: #2A2A2A;"))
+            assertFalse(css.contains("backdrop-filter"))
+            assertFalse(css.contains("-webkit-backdrop-filter"))
+            assertFalse(css.contains("#080A0F"))
             assertTrue(css.contains(":focus-visible"))
         }
+    }
 
-        // Specificity guardrail: forcePureDark must not override FeurTok Liquid Glass shells
-        assertTrue(cssDark.contains(":not(#feurtok-yt-shell):not(#feurtok-watch-shell):not([class*=\"ft-glass\"])"))
+    @Test
+    fun allowsSecurityAndVerificationHostsWithoutAdOrTelemetryBypass() {
+        val blocked = Surface.defaultBlockedSet()
+
+        // Official TikTok security/integrity SDK, verification endpoints, and static assets must pass.
+        assertFalse(RequestFilter.shouldBlockSubresource("https://mssdk-va.tiktokv.com/web/report", blocked, true))
+        assertFalse(RequestFilter.shouldBlockSubresource("https://mssdk-sg.tiktokv.com/web/common", blocked, true))
+        assertFalse(RequestFilter.shouldBlockSubresource("https://verify.tiktok.com/captcha/get", blocked, true))
+        assertFalse(RequestFilter.shouldBlockSubresource("https://verify-sg.tiktokv.com/captcha/verify", blocked, true))
+        assertFalse(
+            RequestFilter.shouldBlockSubresource(
+                "https://sf16-website-login.neutral.ttwstatic.com/obj/verify.js",
+                blocked,
+                true,
+            )
+        )
+
+        // Host-only allowlist: ad/telemetry URLs containing mssdk/verify in path or query must remain blocked.
+        assertTrue(RequestFilter.shouldBlockSubresource("https://ads.tiktok.com/?ref=mssdk", blocked, true))
+        assertTrue(RequestFilter.shouldBlockSubresource("https://mon-va.tiktokv.com/verify", blocked, true))
+        assertTrue(RequestFilter.shouldBlockSubresource("https://ads.tiktok.com/api/ad/fetch", blocked, true))
+        assertTrue(RequestFilter.shouldBlockSubresource("https://mon-va.tiktokv.com/monitor_web/collect", blocked, true))
+        assertTrue(RequestFilter.shouldBlockSubresource("https://ads-verify.tiktok.com/api/ad/fetch", blocked, true))
+    }
+
+    @Test
+    fun sanitizesUserAgentWithoutWvAndProvidesFallback() {
+        val webViewUa =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240405.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
+        val sanitized = RequestFilter.sanitizeUserAgent(webViewUa)
+        assertFalse(sanitized.contains("; wv"))
+        assertFalse(sanitized.contains("Version/4.0"))
+        assertTrue(sanitized.contains("Android 14"))
+        assertTrue(sanitized.contains("Chrome/131.0.6778.200"))
+
+        assertEquals(RequestFilter.FALLBACK_MOBILE_USER_AGENT, RequestFilter.sanitizeUserAgent(null))
+        assertEquals(RequestFilter.FALLBACK_MOBILE_USER_AGENT, RequestFilter.sanitizeUserAgent(""))
+        assertEquals(RequestFilter.FALLBACK_MOBILE_USER_AGENT, RequestFilter.sanitizeUserAgent("   "))
+        assertEquals(RequestFilter.FALLBACK_MOBILE_USER_AGENT, RequestFilter.sanitizeUserAgent("invalid-ua"))
+        assertFalse(RequestFilter.FALLBACK_MOBILE_USER_AGENT.contains("; wv"))
+    }
+
+    @Test
+    fun profileWidthGuardYieldsToVerificationModals() {
+        val css = TikTokScriptBuilder.buildCss(Surface.defaultBlockedSet(), forcePureDark = true)
+        assertTrue(css.contains("#tiktok-verify-ele"))
+        assertTrue(css.contains(".captcha_verify_container"))
+        assertTrue(css.contains("[class*=\"secsdk-captcha\"]"))
+
+        val script = TikTokScriptBuilder.buildInjectionScript(
+            effectiveBlocked = Surface.defaultBlockedSet(),
+            feedLayout = FeedLayout.GRID_2COL,
+            pageBatchSize = 8,
+            videoLinkBehavior = VideoLinkBehavior.WATCH_VIEW,
+            forcePureDark = true,
+            backgroundPlayback = false,
+        )
+        assertTrue(script.contains("if (isAuthOrVerifyPresent()) return;"))
+        assertTrue(script.contains("secsdk-captcha"))
+        assertTrue(script.contains("captcha_verify_container"))
+        assertTrue(script.contains("#tiktok-verify-ele"))
     }
 
     @Test

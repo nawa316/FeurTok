@@ -8,7 +8,7 @@ package com.feurtok.app.core
  *     so it runs BEFORE any TikTok JavaScript executes. It wraps `window.fetch` and
  *     `XMLHttpRequest` immediately, buffering every feed JSON response into
  *     `window.__feurtokEarlyBuffer` and enforcing the anti-infinite-scroll gate per feed.
- *  2. [buildInjectionScript] injects Apple Liquid Glass Dark Mode CSS (covering FYP grid,
+ *  2. [buildInjectionScript] injects Pure Monochrome Dark CSS (covering FYP grid,
  *     Watch View, Search, Profile full-width mobile layout, and Login pages) and mounts the
  *     YouTube-style paginated FYP/Following grid plus non-swipe Watch View with finite
  *     "Rekomendasi Selanjutnya" recommendations.
@@ -45,7 +45,7 @@ object TikTokScriptBuilder {
               if (!document.getElementById('feurtok-early-dark')) {
                 const s = document.createElement('style');
                 s.id = 'feurtok-early-dark';
-                s.textContent = 'html,body{background-color:#080A0F!important;color:#F2F5FA!important;color-scheme:dark!important;width:100%!important;max-width:100vw!important;min-width:0!important;overflow-x:hidden!important;}';
+                s.textContent = 'html,body{background-color:#000000!important;color:#FFFFFF!important;color-scheme:dark!important;width:100%!important;max-width:100vw!important;min-width:0!important;overflow-x:hidden!important;}';
                 head.appendChild(s);
               }
             };
@@ -438,11 +438,15 @@ object TikTokScriptBuilder {
                 }
               }
 
-              // Yield ONLY to real login pages or verification challenges (not generic dismissible promo modals).
+              // Yield ONLY to real login pages or verification challenges (not generic dismissible promo modals
+              // and not creator verified checkmarks).
+              const VERIFY_MODAL_SELECTOR =
+                '#tiktok-verify-ele, .captcha_verify_container, [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], iframe[src*="captcha"], iframe[src*="verify"]';
+
               function isAuthOrVerifyPresent() {
                 const p = (location.pathname || '').toLowerCase();
                 if (p.startsWith('/login') || p.startsWith('/signup') || p.startsWith('/passport')) return true;
-                if (document.querySelector('#tiktok-verify-ele, .captcha_verify_container, iframe[src*="captcha"], iframe[src*="verify"]')) {
+                if (document.querySelector(VERIFY_MODAL_SELECTOR)) {
                   return true;
                 }
                 return false;
@@ -839,6 +843,7 @@ object TikTokScriptBuilder {
                 for (let i = 0; i < nodes.length; i++) {
                   const el = nodes[i];
                   if (el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+                  if (el.closest(VERIFY_MODAL_SELECTOR)) continue;
                   if (el.getAttribute('data-feurtok-hidden') === '1') continue;
                   const href = (el.getAttribute('href') || '').toLowerCase();
                   const isAppHref = href.startsWith('intent://') ||
@@ -959,6 +964,7 @@ object TikTokScriptBuilder {
               function hideLeftSidebarElement(el) {
                 if (!el || el === document.body || el === document.documentElement || el.id === 'app') return;
                 if (el.closest && el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) return;
+                if (el.closest && el.closest(VERIFY_MODAL_SELECTOR)) return;
                 if (containsProfileContent(el)) return;
                 el.setAttribute('data-feurtok-hidden', '1');
                 el.style.setProperty('display', 'none', 'important');
@@ -969,6 +975,7 @@ object TikTokScriptBuilder {
 
               function enforceProfileMobileWidth() {
                 if (!isProfileRoute(location.pathname)) return;
+                if (isAuthOrVerifyPresent()) return;
                 try {
                   const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
                   const vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
@@ -1791,43 +1798,22 @@ object TikTokScriptBuilder {
     internal fun buildCss(effectiveBlocked: Set<Surface>, forcePureDark: Boolean): String {
         val sb = StringBuilder()
 
-        // Apple Liquid Glass Dark Mode CSS custom properties (always active for FeurTok shells)
+        // Pure Monochrome Dark CSS custom properties (lightweight solid surfaces, zero backdrop blur)
         // plus universal hiding of TikTok native bottom nav, desktop left sidebar, and Open-in-App upsells.
         sb.appendLine(
             """
             :root {
-              --ft-canvas: #080A0F;
-              --ft-canvas-elevated: #0D1017;
-              --ft-canvas-ambient: radial-gradient(circle at 18% 0%, rgba(120, 145, 190, 0.10), transparent 48%), radial-gradient(circle at 85% 18%, rgba(255, 255, 255, 0.05), transparent 42%), #080A0F;
-              --ft-glass-chrome: rgba(14, 17, 24, 0.76);
-              --ft-glass-bg: rgba(22, 26, 36, 0.62);
-              --ft-glass-bg-elevated: rgba(32, 38, 52, 0.72);
-              --ft-glass-bg-high: rgba(44, 52, 70, 0.78);
-              --ft-glass-bg-subtle: rgba(18, 22, 30, 0.50);
-              --ft-glass-scrim: rgba(5, 7, 11, 0.74);
-              --ft-glass-border: rgba(255, 255, 255, 0.15);
-              --ft-glass-border-strong: rgba(255, 255, 255, 0.24);
-              --ft-glass-highlight: rgba(255, 255, 255, 0.22);
-              --ft-glass-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-              --ft-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.20);
-              --ft-glass-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-              --ft-glass-blur-sm: blur(12px) saturate(160%);
-              --ft-glass-blur: blur(20px) saturate(180%);
-              --ft-glass-blur-lg: blur(28px) saturate(190%);
-              --ft-text-primary: #F2F5FA;
-              --ft-text-secondary: #B2BAC8;
-              --ft-text-muted: #8A93A5;
+              --ft-canvas: #000000;
+              --ft-surface: #121212;
+              --ft-surface-elevated: #1C1C1C;
+              --ft-surface-hover: #242424;
+              --ft-border: #2A2A2A;
+              --ft-border-strong: #444444;
+              --ft-text-primary: #FFFFFF;
+              --ft-text-secondary: #B3B3B3;
+              --ft-text-muted: #8E8E8E;
               --ft-primary: #FFFFFF;
-              --ft-on-primary: #0B0E14;
-              --ft-ripple: rgba(255, 255, 255, 0.16);
-            }
-            @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-              :root {
-                --ft-glass-bg: rgba(22, 26, 36, 0.90);
-                --ft-glass-bg-elevated: rgba(30, 36, 48, 0.94);
-                --ft-glass-bg-high: rgba(40, 48, 64, 0.95);
-                --ft-glass-chrome: rgba(12, 15, 22, 0.96);
-              }
+              --ft-on-primary: #000000;
             }
             [data-feurtok-hidden="1"],
             a[href^="intent://"],
@@ -1861,7 +1847,7 @@ object TikTokScriptBuilder {
               height: 100% !important;
               overflow: hidden !important;
             }
-            html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell) {
+            html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]) {
               position: fixed !important;
               left: 0 !important;
               top: 0 !important;
@@ -1949,7 +1935,7 @@ object TikTokScriptBuilder {
               padding-left: 12px !important;
               padding-right: 12px !important;
             }
-            html.feurtok-profile-page * {
+            html.feurtok-profile-page :where(*):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]) {
               max-width: 100% !important;
               min-width: 0 !important;
               box-sizing: border-box !important;
@@ -1998,25 +1984,25 @@ object TikTokScriptBuilder {
             sb.appendLine(
                 """
                 :root, html, body {
-                  --tux-colorBGPrimary: #080A0F !important;
-                  --tux-colorBGSecondary: #161A24 !important;
-                  --tux-colorBGTertiary: #202634 !important;
-                  --tux-colorBGInput: #161A24 !important;
-                  --tux-colorBGInput2: #202634 !important;
-                  --tux-colorBGView: #080A0F !important;
-                  --tux-colorBGCreation: #161A24 !important;
-                  --tux-colorBGPlaceholderOpaque: #202634 !important;
-                  --tux-colorTextPrimary: #F2F5FA !important;
-                  --tux-colorTextSecondary: #B2BAC8 !important;
-                  --tux-colorTextTertiary: #8A93A5 !important;
-                  --tux-colorTextQuaternary: #6E7789 !important;
-                  --tux-colorLinePrimary: rgba(255, 255, 255, 0.16) !important;
-                  --tux-colorLineSecondary: rgba(255, 255, 255, 0.10) !important;
+                  --tux-colorBGPrimary: #000000 !important;
+                  --tux-colorBGSecondary: #121212 !important;
+                  --tux-colorBGTertiary: #1C1C1C !important;
+                  --tux-colorBGInput: #121212 !important;
+                  --tux-colorBGInput2: #1C1C1C !important;
+                  --tux-colorBGView: #000000 !important;
+                  --tux-colorBGCreation: #121212 !important;
+                  --tux-colorBGPlaceholderOpaque: #1C1C1C !important;
+                  --tux-colorTextPrimary: #FFFFFF !important;
+                  --tux-colorTextSecondary: #B3B3B3 !important;
+                  --tux-colorTextTertiary: #8E8E8E !important;
+                  --tux-colorTextQuaternary: #757575 !important;
+                  --tux-colorLinePrimary: #2A2A2A !important;
+                  --tux-colorLineSecondary: #1E1E1E !important;
                   --tux-colorPrimary: #FFFFFF !important;
-                  --tux-colorPrimary2: #E2E7F0 !important;
+                  --tux-colorPrimary2: #E6E6E6 !important;
                   --tux-colorSecondary: #FFFFFF !important;
-                  --tux-colorConstTextInverse: #0B0E14 !important;
-                  --ui-page-background: #080A0F !important;
+                  --tux-colorConstTextInverse: #000000 !important;
+                  --ui-page-background: #000000 !important;
                   background-color: var(--ft-canvas) !important;
                   color: var(--ft-text-primary) !important;
                   color-scheme: dark !important;
@@ -2035,17 +2021,17 @@ object TikTokScriptBuilder {
                 [class*="DivSearchWrapper"],
                 [class*="DivUserContainer"],
                 [class*="DivShareLayoutMain"],
-                [class*="DivShareLayoutHeader"]):not(#feurtok-yt-shell):not(#feurtok-watch-shell):not([class*="ft-glass"]) {
+                [class*="DivShareLayoutHeader"]):not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]) {
                   background-color: var(--ft-canvas) !important;
                   color: var(--ft-text-primary) !important;
                 }
 
-                /* Apple Liquid Glass Dark Styling for Search & Profile pages */
+                /* Pure Monochrome Dark Styling for Search & Profile pages */
                 html.feurtok-search-page,
                 html.feurtok-search-page body,
                 html.feurtok-profile-page,
                 html.feurtok-profile-page body {
-                  background: var(--ft-canvas-ambient) !important;
+                  background-color: var(--ft-canvas) !important;
                   color: var(--ft-text-primary) !important;
                 }
                 html.feurtok-search-page header,
@@ -2055,20 +2041,16 @@ object TikTokScriptBuilder {
                 html.feurtok-search-page [class*="TabsContainer"],
                 html.feurtok-profile-page [class*="FeedTabWrapper"],
                 html.feurtok-profile-page [class*="DivVideoFeedTab"] {
-                  background: var(--ft-glass-chrome) !important;
-                  backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  -webkit-backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  border-color: var(--ft-glass-border) !important;
+                  background-color: var(--ft-canvas) !important;
+                  border-color: var(--ft-border) !important;
                 }
                 html.feurtok-search-page form,
                 html.feurtok-search-page input,
                 html.feurtok-search-page [data-e2e="search-box"],
                 html.feurtok-search-page [data-e2e="search-user-input"] {
-                  background: var(--ft-glass-bg) !important;
-                  backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  -webkit-backdrop-filter: var(--ft-glass-blur-sm) !important;
+                  background-color: var(--ft-surface) !important;
                   color: var(--ft-text-primary) !important;
-                  border-color: var(--ft-glass-border) !important;
+                  border-color: var(--ft-border) !important;
                   caret-color: var(--ft-primary) !important;
                 }
                 html.feurtok-search-page input::placeholder {
@@ -2080,16 +2062,13 @@ object TikTokScriptBuilder {
                 html.feurtok-search-page [class*="DivUserCard"],
                 html.feurtok-profile-page [data-e2e="user-post-item"],
                 html.feurtok-profile-page [class*="DivItemContainerV2"] {
-                  background: var(--ft-glass-bg) !important;
-                  backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  -webkit-backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  border: 1px solid var(--ft-glass-border) !important;
-                  box-shadow: var(--ft-glass-shadow-sm) !important;
+                  background-color: var(--ft-surface) !important;
+                  border: 1px solid var(--ft-border) !important;
                   color: var(--ft-text-primary) !important;
                   border-radius: 14px !important;
                 }
-                html.feurtok-search-page :where(a, span, p, h1, h2, h3):not([class*="ft-"]),
-                html.feurtok-profile-page :where(a, span, p, h1, h2, h3, strong):not([class*="ft-"]) {
+                html.feurtok-search-page :where(a, span, p, h1, h2, h3):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *),
+                html.feurtok-profile-page :where(a, span, p, h1, h2, h3, strong):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *) {
                   color: var(--ft-text-primary) !important;
                 }
                 html.feurtok-profile-page [data-e2e="user-subtitle"],
@@ -2098,23 +2077,20 @@ object TikTokScriptBuilder {
                 html.feurtok-search-page [data-e2e="video-views"] {
                   color: var(--ft-text-secondary) !important;
                 }
-                /* Strip TikTok pink/red buttons & badges into Apple Liquid Glass dark/white pills */
-                html.feurtok-search-page button:not([class*="ft-"]),
-                html.feurtok-profile-page button:not([class*="ft-"]),
+                /* Strip TikTok pink/red buttons & badges into Pure Monochrome Dark solid pills (excluding captcha/verify modals) */
+                html.feurtok-search-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]),
+                html.feurtok-profile-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]),
                 [data-e2e="follow-button"],
                 [data-e2e="search-button"],
                 [data-e2e="top-login-button"] {
-                  background: var(--ft-glass-bg-elevated) !important;
-                  backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  -webkit-backdrop-filter: var(--ft-glass-blur-sm) !important;
+                  background-color: var(--ft-surface-elevated) !important;
                   color: var(--ft-text-primary) !important;
-                  border: 1px solid var(--ft-glass-border) !important;
-                  box-shadow: var(--ft-glass-shadow-sm) !important;
+                  border: 1px solid var(--ft-border) !important;
                   border-radius: 999px !important;
                 }
                 [data-e2e="follow-button"],
                 [data-e2e="top-login-button"] {
-                  background: var(--ft-primary) !important;
+                  background-color: var(--ft-primary) !important;
                   color: var(--ft-on-primary) !important;
                   border-color: var(--ft-primary) !important;
                 }
@@ -2123,18 +2099,16 @@ object TikTokScriptBuilder {
                 [data-e2e="top-login-button"] * {
                   color: var(--ft-on-primary) !important;
                 }
-                /* Clean Liquid Glass dark styling for TikTok Login page */
+                /* Clean Pure Monochrome Dark styling for TikTok Login page */
                 html.feurtok-login-page,
                 html.feurtok-login-page body {
-                  background: var(--ft-canvas-ambient) !important;
+                  background-color: var(--ft-canvas) !important;
                   color: var(--ft-text-primary) !important;
                 }
                 html.feurtok-login-page input {
-                  background: var(--ft-glass-bg) !important;
-                  backdrop-filter: var(--ft-glass-blur-sm) !important;
-                  -webkit-backdrop-filter: var(--ft-glass-blur-sm) !important;
+                  background-color: var(--ft-surface) !important;
                   color: var(--ft-text-primary) !important;
-                  border: 1px solid var(--ft-glass-border) !important;
+                  border: 1px solid var(--ft-border) !important;
                   caret-color: var(--ft-primary) !important;
                 }
                 html.feurtok-login-page input::placeholder {
@@ -2148,14 +2122,30 @@ object TikTokScriptBuilder {
                   box-sizing: border-box !important;
                 }
 
-                /* Keep SVG UI glyphs crisp monochrome without washing out video thumbnails */
-                html.feurtok-search-page svg,
-                html.feurtok-profile-page svg {
+                /* Keep SVG UI glyphs crisp monochrome without washing out video thumbnails or verification puzzles */
+                html.feurtok-search-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg),
+                html.feurtok-profile-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg) {
                   filter: grayscale(100%) !important;
                 }
                 html.feurtok-search-page [class*="BottomLine"],
                 html.feurtok-profile-page [class*="BottomLine"] {
                   background-color: var(--ft-primary) !important;
+                }
+
+                /* Explicit protection for TikTok verification / puzzle captcha modals */
+                #tiktok-verify-ele,
+                .captcha_verify_container,
+                [id*="captcha"],
+                [class*="captcha"],
+                [class*="secsdk-captcha"] {
+                  max-width: none !important;
+                }
+                #tiktok-verify-ele *,
+                .captcha_verify_container *,
+                [id*="captcha"] *,
+                [class*="captcha"] *,
+                [class*="secsdk-captcha"] * {
+                  filter: none !important;
                 }
                 """.trimIndent()
             )
@@ -2238,7 +2228,7 @@ object TikTokScriptBuilder {
             )
         }
 
-        // Apple Liquid Glass Dark Mode styling for YouTube-style FYP Grid & Watch View
+        // Pure Monochrome Dark styling for YouTube-style FYP Grid & Watch View (solid, lightweight, zero blur)
         sb.appendLine(
             """
             #feurtok-yt-shell, #feurtok-watch-shell {
@@ -2248,7 +2238,7 @@ object TikTokScriptBuilder {
               max-width: 100vw !important;
               height: 100% !important;
               z-index: 2147483000 !important;
-              background: var(--ft-canvas-ambient) !important;
+              background-color: var(--ft-canvas) !important;
               color: var(--ft-text-primary) !important;
               overflow-x: hidden !important;
               overflow-y: auto !important;
@@ -2302,11 +2292,8 @@ object TikTokScriptBuilder {
               margin-bottom: 6px;
             }
             .ft-chip {
-              border: 1px solid var(--ft-glass-border);
-              background: var(--ft-glass-bg);
-              backdrop-filter: var(--ft-glass-blur-sm);
-              -webkit-backdrop-filter: var(--ft-glass-blur-sm);
-              box-shadow: var(--ft-glass-shadow-sm);
+              border: 1px solid var(--ft-border);
+              background-color: var(--ft-surface);
               color: var(--ft-text-primary);
               border-radius: 999px;
               padding: 8px 14px;
@@ -2315,13 +2302,12 @@ object TikTokScriptBuilder {
               font-weight: 500;
               white-space: nowrap;
               cursor: pointer;
-              transition: background 0.16s ease, border-color 0.16s ease;
+              transition: background-color 0.14s ease, border-color 0.14s ease;
             }
             .ft-chip-active {
-              background: var(--ft-primary);
+              background-color: var(--ft-primary);
               color: var(--ft-on-primary);
               border-color: var(--ft-primary);
-              box-shadow: 0 4px 16px rgba(255, 255, 255, 0.18);
             }
             .ft-grid {
               display: grid;
@@ -2344,28 +2330,24 @@ object TikTokScriptBuilder {
               display: flex;
               flex-direction: column;
               text-align: left;
-              background: var(--ft-glass-bg);
-              backdrop-filter: var(--ft-glass-blur);
-              -webkit-backdrop-filter: var(--ft-glass-blur);
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: var(--ft-glass-shadow);
+              background-color: var(--ft-surface);
+              border: 1px solid var(--ft-border);
               border-radius: 18px;
               overflow: hidden;
               padding: 0;
               color: var(--ft-text-primary);
               cursor: pointer;
-              transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+              transition: background-color 0.14s ease, border-color 0.14s ease;
             }
             .ft-card:active {
-              transform: scale(0.985);
-              background: var(--ft-glass-bg-elevated);
-              border-color: var(--ft-glass-border-strong);
+              background-color: var(--ft-surface-elevated);
+              border-color: var(--ft-border-strong);
             }
             .ft-thumb-wrap {
               position: relative;
               width: 100%;
               aspect-ratio: 9 / 12;
-              background: var(--ft-canvas-elevated);
+              background-color: var(--ft-canvas);
               overflow: hidden;
             }
             .ft-grid-1col .ft-thumb-wrap {
@@ -2390,12 +2372,9 @@ object TikTokScriptBuilder {
               position: absolute;
               right: 8px;
               bottom: 8px;
-              background: rgba(10, 12, 18, 0.72);
-              backdrop-filter: blur(10px) saturate(160%);
-              -webkit-backdrop-filter: blur(10px) saturate(160%);
+              background-color: rgba(0, 0, 0, 0.84);
               color: var(--ft-text-primary);
-              border: 1px solid rgba(255, 255, 255, 0.16);
-              box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+              border: 1px solid var(--ft-border);
               border-radius: 8px;
               padding: 2px 7px;
               font-size: 11px;
@@ -2413,8 +2392,8 @@ object TikTokScriptBuilder {
               border-radius: 999px;
               object-fit: cover;
               flex-shrink: 0;
-              background: var(--ft-glass-bg-elevated);
-              border: 1px solid var(--ft-glass-border);
+              background-color: var(--ft-surface-elevated);
+              border: 1px solid var(--ft-border);
             }
             .ft-avatar-ph {
               display: flex;
@@ -2453,11 +2432,8 @@ object TikTokScriptBuilder {
               gap: 8px;
               margin-top: 22px;
               padding: 10px 12px;
-              background: var(--ft-glass-bg-elevated);
-              backdrop-filter: var(--ft-glass-blur);
-              -webkit-backdrop-filter: var(--ft-glass-blur);
-              border: 1px solid var(--ft-glass-border-strong);
-              box-shadow: var(--ft-glass-shadow);
+              background-color: var(--ft-surface);
+              border: 1px solid var(--ft-border);
               border-radius: 24px;
             }
             .ft-page-indicator {
@@ -2466,11 +2442,8 @@ object TikTokScriptBuilder {
               color: var(--ft-text-secondary);
             }
             .ft-pill-btn {
-              border: 1px solid var(--ft-glass-border);
-              background: var(--ft-glass-bg-elevated);
-              backdrop-filter: var(--ft-glass-blur-sm);
-              -webkit-backdrop-filter: var(--ft-glass-blur-sm);
-              box-shadow: var(--ft-glass-shadow-sm);
+              border: 1px solid var(--ft-border);
+              background-color: var(--ft-surface-elevated);
               color: var(--ft-text-primary);
               border-radius: 999px;
               padding: 9px 14px;
@@ -2483,21 +2456,20 @@ object TikTokScriptBuilder {
               align-items: center;
               justify-content: center;
               max-width: 100%;
-              transition: background 0.16s ease, border-color 0.16s ease;
+              transition: background-color 0.14s ease, border-color 0.14s ease;
             }
             .ft-pill-btn:active {
-              background: var(--ft-glass-bg-high);
-              border-color: var(--ft-glass-border-strong);
+              background-color: var(--ft-surface-hover);
+              border-color: var(--ft-border-strong);
             }
             .ft-pill-btn:disabled {
               opacity: 0.42;
               cursor: default;
             }
             .ft-pill-primary {
-              background: var(--ft-primary);
+              background-color: var(--ft-primary);
               color: var(--ft-on-primary);
               border-color: var(--ft-primary);
-              box-shadow: 0 6px 18px rgba(255, 255, 255, 0.16);
             }
             .ft-footer-note {
               text-align: center;
@@ -2520,15 +2492,12 @@ object TikTokScriptBuilder {
             .ft-skel-card {
               height: 220px;
               border-radius: 18px;
-              border: 1px solid var(--ft-glass-border);
-              background: linear-gradient(110deg, rgba(255, 255, 255, 0.04) 30%, rgba(255, 255, 255, 0.10) 50%, rgba(255, 255, 255, 0.04) 70%);
+              border: 1px solid var(--ft-border);
+              background-color: var(--ft-surface);
             }
             .ft-empty-box {
-              background: var(--ft-glass-bg);
-              backdrop-filter: var(--ft-glass-blur);
-              -webkit-backdrop-filter: var(--ft-glass-blur);
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: var(--ft-glass-shadow);
+              background-color: var(--ft-surface);
+              border: 1px solid var(--ft-border);
               border-radius: 24px;
               padding: 20px;
               text-align: center;
@@ -2551,20 +2520,17 @@ object TikTokScriptBuilder {
               justify-content: center;
             }
 
-            /* Watch View (Apple Liquid Glass player + Up Next below/beside) */
+            /* Watch View (Pure Monochrome Dark player + Up Next below/beside) */
             .ft-watch-topbar {
               display: flex;
               align-items: center;
               justify-content: space-between;
               gap: 8px;
               padding: 12px 14px;
-              border-bottom: 1px solid var(--ft-glass-border);
+              border-bottom: 1px solid var(--ft-border);
               position: sticky;
               top: 0;
-              background: var(--ft-glass-chrome);
-              backdrop-filter: var(--ft-glass-blur-lg);
-              -webkit-backdrop-filter: var(--ft-glass-blur-lg);
-              box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--ft-glass-highlight);
+              background-color: var(--ft-canvas);
               z-index: 5;
             }
             .ft-watch-badges {
@@ -2590,17 +2556,16 @@ object TikTokScriptBuilder {
             .ft-player-box {
               position: relative;
               width: 100%;
-              background: #000000;
+              background-color: #000000;
               border-radius: 20px;
               overflow: hidden;
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: var(--ft-glass-shadow-lg);
+              border: 1px solid var(--ft-border);
             }
             .ft-player-box video {
               width: 100%;
               max-height: 68vh;
               display: block;
-              background: #000000;
+              background-color: #000000;
               object-fit: contain;
             }
             .ft-player-fallback {
@@ -2614,19 +2579,14 @@ object TikTokScriptBuilder {
               justify-content: space-between;
               gap: 10px;
               padding: 10px 14px;
-              background: var(--ft-glass-bg-elevated);
-              backdrop-filter: var(--ft-glass-blur-sm);
-              -webkit-backdrop-filter: var(--ft-glass-blur-sm);
-              border-top: 1px solid var(--ft-glass-border);
+              background-color: var(--ft-surface-elevated);
+              border-top: 1px solid var(--ft-border);
               font-size: 13px;
               color: var(--ft-text-primary);
             }
             .ft-video-info {
-              background: var(--ft-glass-bg);
-              backdrop-filter: var(--ft-glass-blur);
-              -webkit-backdrop-filter: var(--ft-glass-blur);
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: var(--ft-glass-shadow);
+              background-color: var(--ft-surface);
+              border: 1px solid var(--ft-border);
               border-radius: 20px;
               padding: 16px;
               margin-top: 12px;
@@ -2671,11 +2631,8 @@ object TikTokScriptBuilder {
               margin-top: 14px;
             }
             .ft-watch-aside {
-              background: var(--ft-glass-bg);
-              backdrop-filter: var(--ft-glass-blur);
-              -webkit-backdrop-filter: var(--ft-glass-blur);
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: var(--ft-glass-shadow);
+              background-color: var(--ft-surface);
+              border: 1px solid var(--ft-border);
               border-radius: 20px;
               padding: 14px;
             }
@@ -2700,20 +2657,17 @@ object TikTokScriptBuilder {
               gap: 10px;
               padding: 8px;
               margin-bottom: 8px;
-              background: var(--ft-glass-bg-subtle);
-              backdrop-filter: var(--ft-glass-blur-sm);
-              -webkit-backdrop-filter: var(--ft-glass-blur-sm);
-              border: 1px solid var(--ft-glass-border);
-              box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+              background-color: var(--ft-surface-elevated);
+              border: 1px solid var(--ft-border);
               border-radius: 14px;
               color: var(--ft-text-primary);
               text-align: left;
               cursor: pointer;
-              transition: background 0.16s ease, border-color 0.16s ease;
+              transition: background-color 0.14s ease, border-color 0.14s ease;
             }
             .ft-upnext-row:active {
-              background: var(--ft-glass-bg-elevated);
-              border-color: var(--ft-glass-border-strong);
+              background-color: var(--ft-surface-hover);
+              border-color: var(--ft-border-strong);
             }
             .ft-upnext-thumb {
               position: relative;
@@ -2722,7 +2676,7 @@ object TikTokScriptBuilder {
               border-radius: 10px;
               overflow: hidden;
               flex-shrink: 0;
-              background: var(--ft-canvas-elevated);
+              background-color: var(--ft-canvas);
             }
             .ft-upnext-thumb img {
               width: 100%;
@@ -2759,7 +2713,7 @@ object TikTokScriptBuilder {
             .ft-chip:focus-visible,
             .ft-pill-btn:focus-visible,
             .ft-upnext-row:focus-visible {
-              outline: 2px solid rgba(255, 255, 255, 0.72);
+              outline: 2px solid #FFFFFF;
               outline-offset: 2px;
             }
             """.trimIndent()
