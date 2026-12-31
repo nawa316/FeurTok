@@ -956,16 +956,56 @@ object TikTokScriptBuilder {
 
               function containsProfileContent(el) {
                 if (!el) return false;
-                const sel = '[data-e2e="user-title"], [data-e2e="user-post-item-list"], [data-e2e="user-liked-item-list"], [data-e2e="favorites-item-list"], [data-e2e="user-repost-item-list"], [data-e2e="user-avatar"], #main-content-others_homepage';
+                const sel = '[data-e2e="user-title"], [data-e2e="user-post-item-list"], [data-e2e="user-post-item"], [data-e2e="user-liked-item-list"], [data-e2e="favorites-item-list"], [data-e2e="user-repost-item-list"], [data-e2e="user-avatar"], #main-content-others_homepage';
                 if (el.matches && el.matches(sel)) return true;
                 return !!(el.querySelector && el.querySelector(sel));
+              }
+
+              function containsSearchContent(el) {
+                if (!el) return false;
+                const sel = '[data-e2e="search_top-item-list"], [data-e2e="search-video-item-list"], [data-e2e="search-user-item"], #main-content-general_search, #main-content-search_video, #main-content-search_user';
+                if (el.matches && el.matches(sel)) return true;
+                return !!(el.querySelector && el.querySelector(sel));
+              }
+
+              function hideTikTokBottomNav() {
+                if (isAuthOrVerifyPresent()) return;
+                try {
+                  const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+                  const vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+                  if (!vw || !vh) return;
+                  const candidates = document.querySelectorAll(
+                    '[data-e2e="bottom-nav"], [class*="BottomNav"], [class*="DivBottomNav"], [class*="TabBar"], [class*="FooterNav"], nav, footer, [role="navigation"], body > div, #app > div, #app > div > div'
+                  );
+                  for (let i = 0; i < candidates.length; i++) {
+                    const el = candidates[i];
+                    if (!el || el === document.body || el === document.documentElement || el.id === 'app') continue;
+                    if (el.id === 'feurtok-yt-shell' || el.id === 'feurtok-watch-shell') continue;
+                    if (el.closest && el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+                    if (el.matches && el.matches(VERIFY_MODAL_SELECTOR)) continue;
+                    if (el.closest && el.closest(VERIFY_MODAL_SELECTOR)) continue;
+                    if (el.getAttribute('data-feurtok-hidden') === '1') continue;
+                    if (containsProfileContent(el) || containsSearchContent(el)) continue;
+
+                    const cs = window.getComputedStyle(el);
+                    if (cs.display === 'none') continue;
+                    if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+
+                    const rect = el.getBoundingClientRect();
+                    if (rect.height > 0 && rect.height <= 110 && rect.bottom >= vh - 8 && rect.width >= vw * 0.6) {
+                      el.setAttribute('data-feurtok-hidden', '1');
+                      el.style.setProperty('display', 'none', 'important');
+                      el.style.setProperty('height', '0px', 'important');
+                    }
+                  }
+                } catch (_) {}
               }
 
               function hideLeftSidebarElement(el) {
                 if (!el || el === document.body || el === document.documentElement || el.id === 'app') return;
                 if (el.closest && el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) return;
                 if (el.closest && el.closest(VERIFY_MODAL_SELECTOR)) return;
-                if (containsProfileContent(el)) return;
+                if (containsProfileContent(el) || containsSearchContent(el)) return;
                 el.setAttribute('data-feurtok-hidden', '1');
                 el.style.setProperty('display', 'none', 'important');
                 el.style.setProperty('width', '0px', 'important');
@@ -1079,6 +1119,116 @@ object TikTokScriptBuilder {
                       if (tx >= 100) {
                         el.style.setProperty('transform', 'none', 'important');
                       }
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              function enforceSearchMobileWidth() {
+                if (!isSearchRoute(location.pathname)) return;
+                if (isAuthOrVerifyPresent()) return;
+                try {
+                  const vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+                  const vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+                  if (!vw) return;
+
+                  // 1. Anchor-based sidebar detection on Search pages
+                  const navAnchors = document.querySelectorAll(
+                    '[data-e2e="nav-foryou"], [data-e2e="nav-following"], [data-e2e="nav-explore"], [data-e2e="nav-live"], [data-e2e="nav-upload"], a[href="/foryou"], a[href="/following"]'
+                  );
+                  for (let i = 0; i < navAnchors.length; i++) {
+                    const anchor = navAnchors[i];
+                    if (anchor.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+                    let cur = anchor.parentElement;
+                    let target = null;
+                    for (let depth = 0; cur && depth < 6; depth++) {
+                      if (
+                        cur === document.body ||
+                        cur === document.documentElement ||
+                        cur.id === 'app' ||
+                        cur.id === 'main-content-general_search' ||
+                        cur.id === 'main-content-search_video' ||
+                        cur.id === 'main-content-search_user'
+                      ) {
+                        break;
+                      }
+                      if (containsSearchContent(cur) || containsProfileContent(cur)) break;
+                      const rect = cur.getBoundingClientRect();
+                      const tag = cur.tagName;
+                      const role = cur.getAttribute('role') || '';
+                      if (
+                        tag === 'ASIDE' ||
+                        tag === 'NAV' ||
+                        role === 'navigation' ||
+                        (rect.left <= 12 && rect.width >= 48 && rect.width <= 340)
+                      ) {
+                        target = cur;
+                      }
+                      cur = cur.parentElement;
+                    }
+                    hideLeftSidebarElement(target || anchor);
+                  }
+
+                  // 2. Geometric left-rail fallback for hashed desktop sidebar containers on Search pages
+                  const railCandidates = document.querySelectorAll(
+                    'aside, nav, [role="navigation"], #app > div, #app > div > div, #app > div > div > div, main > div'
+                  );
+                  for (let i = 0; i < railCandidates.length; i++) {
+                    const el = railCandidates[i];
+                    if (el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+                    if (el.getAttribute('data-feurtok-hidden') === '1') continue;
+                    if (el.getAttribute('role') === 'tablist') continue;
+                    if (containsSearchContent(el) || containsProfileContent(el)) continue;
+                    const cs = window.getComputedStyle(el);
+                    if (cs.display === 'none') continue;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.left <= 8 && rect.width >= 120 && rect.width <= 340 && rect.height >= vh * 0.45) {
+                      hideLeftSidebarElement(el);
+                    }
+                  }
+
+                  // 3. Computed-style offset, grid track, and width normalization for Search containers
+                  const containers = document.querySelectorAll(
+                    '#app, main, #main-content-general_search, #main-content-search_video, #main-content-search_user, [class*="DivSearchWrapper"], #app > div, #app > div > div, #app > div > div > div, main > div, [class*="Layout"], [class*="Container"]'
+                  );
+                  const searchGridSel = '[data-e2e="search_top-item-list"], [data-e2e="search-video-item-list"]';
+                  for (let i = 0; i < containers.length; i++) {
+                    const el = containers[i];
+                    if (el.closest('#feurtok-yt-shell, #feurtok-watch-shell')) continue;
+                    if (el.getAttribute('data-feurtok-hidden') === '1') continue;
+                    const cs = window.getComputedStyle(el);
+                    const isSearchGrid = !!(el.matches && el.matches(searchGridSel));
+
+                    const marginLeft = parseFloat(cs.marginLeft) || 0;
+                    if (marginLeft >= 40) {
+                      el.style.setProperty('margin-left', '0px', 'important');
+                    }
+
+                    const paddingLeft = parseFloat(cs.paddingLeft) || 0;
+                    if (paddingLeft >= 40) {
+                      const padTarget = (el.id === 'app' || el.tagName === 'MAIN') ? '0px' : '12px';
+                      el.style.setProperty('padding-left', padTarget, 'important');
+                    }
+
+                    if (!isSearchGrid && cs.display === 'grid' && cs.gridTemplateColumns) {
+                      const tracks = cs.gridTemplateColumns.trim().split(/\s+/);
+                      if (tracks.length >= 2) {
+                        const firstTrack = parseFloat(tracks[0]) || 0;
+                        if (firstTrack >= 120 && firstTrack <= 340) {
+                          el.style.setProperty('grid-template-columns', 'minmax(0, 1fr)', 'important');
+                        }
+                      }
+                    }
+
+                    const minWidth = parseFloat(cs.minWidth) || 0;
+                    if (minWidth > 0 && (minWidth >= vw * 0.85 || minWidth > vw)) {
+                      el.style.setProperty('min-width', '0px', 'important');
+                    }
+
+                    const widthPx = parseFloat(cs.width) || 0;
+                    if (widthPx > vw + 1) {
+                      el.style.setProperty('width', '100%', 'important');
+                      el.style.setProperty('max-width', '100%', 'important');
                     }
                   }
                 } catch (_) {}
@@ -1721,6 +1871,8 @@ object TikTokScriptBuilder {
                 detectLoggedInUser();
                 updateRouteClasses();
                 enforceProfileMobileWidth();
+                enforceSearchMobileWidth();
+                hideTikTokBottomNav();
                 notifyBridgeUrl();
                 checkBlockedRoutes();
                 hideOpenAppPrompts();
@@ -1754,6 +1906,7 @@ object TikTokScriptBuilder {
 
               const observer = new MutationObserver(function() {
                 ensureMobileViewport();
+                hideTikTokBottomNav();
                 hideOpenAppPrompts();
                 pauseNativeBackgroundVideos();
                 if (isYtGridActive() && currentFeedState().items.length === 0) {
@@ -1763,10 +1916,12 @@ object TikTokScriptBuilder {
               observer.observe(document.documentElement, { childList: true, subtree: true });
 
               // Periodic health check: auto-fills current page up to exact pageBatchSize
-              // (e.g. 8 videos on Page 1), and keeps Profile width locked to phone screen.
+              // (e.g. 8 videos on Page 1), and keeps Profile/Search width & navbar clean.
               setInterval(function() {
                 updateRouteClasses();
                 enforceProfileMobileWidth();
+                enforceSearchMobileWidth();
+                hideTikTokBottomNav();
                 hideOpenAppPrompts();
                 harvestSsrData();
                 harvestDomFallback();
@@ -1822,6 +1977,12 @@ object TikTokScriptBuilder {
             a[href*="play.google.com"],
             a[href*="onelink.me"],
             [data-e2e="bottom-nav"],
+            [class*="BottomNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+            [class*="DivBottomNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+            [class*="TabBar"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+            [class*="FooterNav"]:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *),
+            html.feurtok-search-page footer:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *):not(#tiktok-verify-ele):not(.captcha_verify_container):not([class*="secsdk-captcha"]),
+            html.feurtok-profile-page footer:not(#feurtok-yt-shell *):not(#feurtok-watch-shell *):not(#tiktok-verify-ele):not(.captcha_verify_container):not([class*="secsdk-captcha"]),
             [data-e2e="nav-upload"],
             [class*="DivBottomBanner"],
             [class*="AppDownloadBanner"],
@@ -1874,7 +2035,10 @@ object TikTokScriptBuilder {
             [data-e2e="top-header"],
             html.feurtok-profile-page aside:not(.ft-watch-aside),
             html.feurtok-profile-page nav:not([role="tablist"]),
-            html.feurtok-profile-page [role="navigation"]:not([role="tablist"]) {
+            html.feurtok-profile-page [role="navigation"]:not([role="tablist"]),
+            html.feurtok-search-page aside:not(.ft-watch-aside),
+            html.feurtok-search-page nav:not([role="tablist"]),
+            html.feurtok-search-page [role="navigation"]:not([role="tablist"]) {
               display: none !important;
               width: 0 !important;
               min-width: 0 !important;
@@ -1968,6 +2132,18 @@ object TikTokScriptBuilder {
               min-width: 0 !important;
               border-radius: 14px !important;
               overflow: hidden !important;
+            }
+            /* Strict phone-width responsive layout for Search (/search) */
+            html.feurtok-search-page #main-content-general_search,
+            html.feurtok-search-page #main-content-search_video,
+            html.feurtok-search-page #main-content-search_user,
+            html.feurtok-search-page [class*="DivSearchWrapper"] {
+              width: 100% !important;
+              max-width: 100% !important;
+              min-width: 0 !important;
+              margin-left: 0 !important;
+              margin-right: 0 !important;
+              box-sizing: border-box !important;
             }
             html.feurtok-search-page [data-e2e="search_top-item-list"],
             html.feurtok-search-page [data-e2e="search-video-item-list"] {

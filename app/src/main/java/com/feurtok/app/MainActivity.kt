@@ -690,15 +690,16 @@ class MainActivity : AppCompatActivity() {
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         webView.lockHorizontalScroll = true
 
-        // Use the device's real Chromium WebView User-Agent with only embedded WebView
-        // markers (`; wv`, `Version/X.Y`) stripped so HTTP User-Agent, Sec-CH-UA hints,
-        // and mobile touch viewport remain consistent.
+        // Build a clean Desktop Chrome User-Agent synchronized with the device WebView's
+        // actual Chromium version (stripped of `; wv`, `Version/X.Y`, `Android`, and `Mobile`)
+        // so www.tiktok.com serves the full Desktop Web App (FYP/Following JSON feeds,
+        // interactive Search, full Profile video grid, and no mobile bottom navbar).
         val rawUa = try {
             WebSettings.getDefaultUserAgent(this)
         } catch (_: Throwable) {
             settings.userAgentString
         }
-        settings.userAgentString = RequestFilter.sanitizeUserAgent(rawUa)
+        settings.userAgentString = RequestFilter.buildDesktopUserAgent(rawUa)
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
