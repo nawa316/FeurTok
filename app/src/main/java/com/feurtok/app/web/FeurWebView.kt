@@ -99,6 +99,7 @@ class FeurTokJsBridge(
     private val onWatchModeChangedCallback: (Boolean) -> Unit,
     private val onUserProfileDetectedCallback: (String) -> Unit,
     private val onPageBatchSizeChangedCallback: (Int) -> Unit,
+    private val onVerificationCompletedCallback: () -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -129,5 +130,14 @@ class FeurTokJsBridge(
     @JavascriptInterface
     fun onPageBatchSizeChanged(size: Int) {
         mainHandler.post { onPageBatchSizeChangedCallback(size) }
+    }
+
+    /**
+     * Called from the injected script once TikTok's verification/captcha challenge
+     * has been solved, so the host can persist cookies and reload the profile tab once.
+     */
+    @JavascriptInterface
+    fun onVerificationCompleted() {
+        mainHandler.post { onVerificationCompletedCallback() }
     }
 }

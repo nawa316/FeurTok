@@ -322,6 +322,79 @@ class RequestFilterAndScriptTest {
     }
 
     @Test
+    fun verificationCompletedBridgeIsExposedToJavascript() {
+        val source = listOf(
+            java.io.File("src/main/java/com/feurtok/app/web/FeurWebView.kt"),
+            java.io.File("app/src/main/java/com/feurtok/app/web/FeurWebView.kt"),
+        ).firstOrNull { it.isFile }?.readText()
+
+        org.junit.Assume.assumeTrue("FeurWebView.kt not resolvable from working directory", source != null)
+        val text = source!!
+
+        // The JS bridge must expose the verification callback with @JavascriptInterface
+        // so the injected script can trigger a cookie flush + single profile reload.
+        assertTrue(text.contains("fun onVerificationCompleted()"))
+        assertTrue(text.contains("onVerificationCompletedCallback"))
+        assertTrue(text.contains("@JavascriptInterface"))
+        assertFalse(text.contains("fun onVerificationCompleted(\""))
+    }
+
+    @Test
+    fun scrollIsolationGuardsCaptchaAndCloseWatchViewRestoresInFinally() {
+        val earlyHook = TikTokScriptBuilder.buildDocumentStartHookScript()
+        assertTrue(earlyHook.contains("installScrollIsolation"))
+        assertTrue(earlyHook.contains("#captcha_container"))
+        assertTrue(earlyHook.contains(".verify-modal"))
+        assertTrue(earlyHook.contains("[data-e2e=\"captcha\"]"))
+        assertTrue(earlyHook.contains("target.closest(VERIFY_EXCLUSION_SEL)"))
+
+        val script = TikTokScriptBuilder.buildInjectionScript(
+            effectiveBlocked = Surface.defaultBlockedSet(),
+            feedLayout = FeedLayout.GRID_2COL,
+            pageBatchSize = 8,
+            videoLinkBehavior = VideoLinkBehavior.WATCH_VIEW,
+            forcePureDark = true,
+            backgroundPlayback = false,
+        )
+        assertTrue(script.contains("function closeWatchView()"))
+        assertTrue(script.contains("} finally {"))
+        assertTrue(script.contains("ytShell.style.setProperty('pointer-events', 'auto', 'important')"))
+        assertTrue(script.contains("ytShell.style.setProperty('overflow-y', 'auto', 'important')"))
+        assertTrue(script.contains("ytShell.style.setProperty('touch-action', 'pan-y', 'important')"))
+        assertTrue(script.contains("ensureShellScrollable(ytShell)"))
+    }
+
+    @Test
+    fun mainActivityWiresVerificationCompletedAndGuardsProfileReload() {
+        val source = listOf(
+            java.io.File("src/main/java/com/feurtok/app/MainActivity.kt"),
+            java.io.File("app/src/main/java/com/feurtok/app/MainActivity.kt"),
+        ).firstOrNull { it.isFile }?.readText()
+
+        org.junit.Assume.assumeTrue("MainActivity.kt not resolvable from working directory", source != null)
+        val text = source!!
+
+        assertTrue(text.contains("onVerificationCompletedCallback = {"))
+        assertTrue(text.contains("flushWebViewCookies()"))
+        assertTrue(text.contains("private fun isAlreadyOnProfileUrl(handle: String): Boolean"))
+        assertTrue(text.contains("if (!isAlreadyOnProfileUrl(safeHandle))"))
+        assertTrue(text.contains("VERIFICATION_RELOAD_COOLDOWN_MS = 10_000L"))
+        assertFalse(text.contains("verificationReloadCooldownMs"))
+        assertFalse(text.contains("private fun handleVerificationCompleted()"))
+        assertEquals(
+            "isAlreadyOnProfileUrl must be declared exactly once",
+            1,
+            text.split("private fun isAlreadyOnProfileUrl(handle: String): Boolean").size - 1,
+        )
+        assertFalse(text.contains("private val onVerificationCompletedCallback"))
+        assertEquals(
+            "onVerificationCompletedCallback must be wired exactly once",
+            1,
+            text.split("onVerificationCompletedCallback = {").size - 1,
+        )
+    }
+
+    @Test
     fun semverComparisonDetectsNewerReleases() {
         assertTrue(UpdateChecker.isNewerVersion("v0.2.0", "0.1.0"))
         assertTrue(UpdateChecker.isNewerVersion("1.0.0", "0.9.9"))

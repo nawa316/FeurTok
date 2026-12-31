@@ -1,7 +1,7 @@
 # FeurTok Technical Architecture Specification & ADRs
 
-**Proyek:** FeurTok (`proj-9781b37d`)  
-**Versi Dokumen:** 4.0  
+**Proyek:** FeurTok (`proj-ca29aa8a`)  
+**Versi Dokumen:** 5.0  
 **Author:** System Architect / Tech Lead  
 **Target Platform:** Android (`minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`), Kotlin, AndroidX WebKit, WebView ES2020/CSS3 (`tiktok.com`), GitHub Actions CI/CD  
 **Referensi:** [PRD.md](./PRD.md), [docs/DESIGN.md](./docs/DESIGN.md), [RequestFilter.kt](./app/src/main/java/com/feurtok/app/core/RequestFilter.kt), [MainActivity.kt](./app/src/main/java/com/feurtok/app/MainActivity.kt), [TikTokScriptBuilder.kt](./app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt), [MonochromeTokens.kt](./app/src/main/java/com/feurtok/app/ui/MonochromeTokens.kt)
@@ -252,22 +252,51 @@ Seluruh keputusan arsitektur positif dari v3.0 (`proj-f1d27a24`) **dipertahankan
   | `.github/workflows/build.yml` | `push` (`main`, `master`), `pull_request` (`main`, `master`), `workflow_dispatch` | `group: build-${{ github.workflow }}-${{ github.ref }}`, `cancel-in-progress: true` | `contents: read` | `build` (`needs: []`): mewarisi `contents: read` | Menjalankan `unittest` -> `testDebugUnitTest` -> `lintDebug` -> `assembleDebug` |
   | `.github/workflows/release.yml` | `push` (`tags: ['v*']`, `branches: [main, master]`), `workflow_dispatch` (`tag?`, `prerelease?`) | `group: release-feurtok`, `cancel-in-progress: false` | `contents: read` | `prepare` (`needs: []`): `contents: read`, `pull-requests: read` (menjalankan `unittest` 1x); `release` (`needs: prepare`, `if: needs.prepare.outputs.should_release == 'true'`): `contents: write` | 2-job terpadu (`prepare -> release`), zero duplikasi step `unittest`, `sha256sum -c` sebelum `softprops/action-gh-release@v2`; tanpa `pull_request_target` |
 
-- **Catatan Trade-off Versi APK:** `app/build.gradle.kts` tetap dikunci (`versionName = "0.1.5"`). Apabila pada proyek mendatang `app/build.gradle.kts` masuk scope rilis, pertimbangkan override via Gradle property `-PversionName` agar `BuildConfig.VERSION_NAME` sinkron 1:1 dengan auto-bump tag tanpa auto-commit CI.
+- **Catatan Trade-off Versi APK:** `app/build.gradle.kts` saat ini disetel ke `versionName = "0.1.7"` dan `versionCode = 8` (sinkron dengan tag release v0.1.7). Gunakan override via Gradle property `-PversionName` dan `-PversionCode` pada workflow release; jangan pernah mengaktifkan auto-commit CI untuk bump versi.
 
 ---
 
-## 4. Parallel File Ownership Matrix (`proj-9781b37d`)
+## 4. Parallel File Ownership Matrix v5.0 (`proj-ca29aa8a`)
 
 Pemisahan kepemilikan file ketat agar `mobile` (TASK-02) dan `frontend` (TASK-03) bekerja 100% paralel tanpa merge conflict:
 
 | Task | Role | File yang Dimiliki (Exclusive Write) | Aturan & Batasan |
 |---|---|---|---|
-| **TASK-01** | `architect` | `ARCHITECTURE.md`, `docs/ARCHITECTURE.md` | Sumber kebenaran kontrak arsitektur v4.0, strategi Desktop Chrome UA, defense-in-depth anti-double-navbar, proteksi Profile/Search, dan review gates. |
+| **TASK-01** | `architect` | `ARCHITECTURE.md`, `docs/ARCHITECTURE.md`, `app/build.gradle.kts` | Sumber kebenaran kontrak arsitektur v5.0, strategi Desktop Chrome UA, defense-in-depth anti-double-navbar, proteksi Profile/Search, Release Version Parity 2-lapis, Document-Start Scroll Isolation, dan review gates. |
 | **TASK-02** | `mobile` | `app/src/main/java/com/feurtok/app/core/RequestFilter.kt`, `app/src/main/java/com/feurtok/app/MainActivity.kt`, `app/src/test/java/com/feurtok/app/core/RequestFilterAndScriptTest.kt` | Dilarang mengedit `TikTokScriptBuilder.kt`, `docs/DESIGN.md`, file UI Monochrome lainnya, `tests/*`, atau `.github/workflows/*`. Unit test `RequestFilterAndScriptTest.kt` mengacu tepat pada kontrak ADR-001..004. |
 | **TASK-03** | `frontend` | `app/src/main/java/com/feurtok/app/core/TikTokScriptBuilder.kt`, `docs/DESIGN.md` | Dilarang mengedit `RequestFilter.kt`, `MainActivity.kt`, file Native UI, `RequestFilterAndScriptTest.kt`, `tests/*`, atau `.github/workflows/*`. Wajib memenuhi kontrak ADR-002..004 secara persis. |
 | **TASK-04** | `qa-tester` | `tests/test_qa_contracts.py`, `docs/qa/QA_REPORT_V016_REGRESSION_FIX.md` | Dilarang mengubah kode produksi; pertahankan 100% test CI/CD v1.0/v2.0 dan selaraskan test UA v3.0 ke kontrak Desktop Chrome UA v4.0 serta tambahkan suite v4.0 (AC-01..AC-07, EC-01..EC-06). |
 | **TASK-05** | `devops` | `docs/devops/DEPLOYMENT_LOG.md` *(verifikasi read-only atas `tests/test_devops_contracts.py`, `.github/workflows/build.yml`, `.github/workflows/release.yml`)* | Pastikan seluruh `python3 -m unittest discover -s tests -v` lulus 100% dan dokumentasikan instruksi handoff manual Gradle/git/device test (FYP, Following, Search, Profile setelah login). |
-| **Locked (Read-Only)** | — | `MonochromeTokens.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`, `app/build.gradle.kts`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `FeurWebView.kt`, `UpdateChecker.kt`, `.github/workflows/*`, `.github/scripts/*`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD v4.0). |
+| **Locked (Read-Only)** | — | `MonochromeTokens.kt`, `SettingsDialog.kt`, `FloatingTimerPill.kt`, `ExpressiveSwitch.kt`, `themes.xml`, `build.gradle.kts`, `gradle/**`, `settings.gradle.kts`, `FeurWebView.kt`, `UpdateChecker.kt`, `.github/workflows/*`, `.github/scripts/*`, `.github/release.yml` | Tidak disentuh pada proyek ini (Non-Goal PRD v4.0). |
+
+---
+
+## 4A. ADR v5.0 — Release Version Parity 2-lapis, Document-Start Scroll Isolation, dan Profile Verification Cookie Flush & Reload Guard
+
+### ADR-006 v5.0 — Release Version Parity 2-lapis (`app/build.gradle.kts` vs Git Tag)
+- `versionCode`/`versionName` di `app/build.gradle.kts` wajib disamakan dengan tag release terbaru; aplikasi FeurTok v0.1.7 menetapkan `versionCode=8`, `versionName="0.1.7"`.
+- Pipeline rilis mendukung override deterministik `-PversionName` dan `-PversionCode`; perubahan versi dilakukan lewat PR eksplisit, bukan auto-commit CI.
+- `UpdateChecker` harus membaca `BuildConfig.VERSION_NAME` dan membandingkan dengan tag GitHub; tanpa parity, fitur update akan gagal.
+
+### ADR-007 v5.0 — Document-Start Scroll Isolation + Single-Active-Scroll-Container
+- `buildDocumentStartHookScript()` di `TikTokScriptBuilder.kt` memasang state `window.__feurtokScrollState = { activeContainer: null, savedDocumentScrollY: 0, savedGridScrollTop: 0 };`.
+- Hanya satu container scroll aktif pada satu waktu: `document.documentElement` (FYP/Following/Search/Profile) atau `#feurtok-yt-shell` (grid paginasi), tidak keduanya.
+- Saat watch view dibuka (`openWatchView`), simpan `document.scrollingElement.scrollTop`, lalu set `overflow-y:hidden` pada `body` dan aktifkan `#feurtok-watch-shell`; saat ditutup, restore scroll dan aktifkan kembali `#feurtok-yt-shell`.
+- Dilarang memanipulasi `scrollTop` tanpa `requestAnimationFrame`; gunakan `touch-action: pan-y !important; overscroll-behavior-y: contain !important;` hanya pada elemen grid.
+
+### ADR-008 v5.0 — Profile Verification Cookie Flush & Reload Guard
+- Setelah verifikasi puzzle/usia/captcha di halaman Profile, native `MainActivity` harus memanggil `CookieManager.getInstance().flush()` sebelum `reload()`/navigasi.
+- `TikTokScriptBuilder.kt` menambahkan penanda `window.__feurtokProfileVerificationDone = true` dan guard `if (isAuthOrVerifyPresent()) return;` di setiap fungsi enforcement (`enforceProfileMobileWidth()`, `hideTikTokBottomNav()`, `enforceSearchMobileWidth()`).
+- Reload hanya dilakukan saat signature Profile berubah dan tidak ada elemen verifikasi aktif; hindari reload saat slider puzzle tampil.
+
+### Surface Compatibility Impact Matrix v5.0
+| Surface | Release Parity | Scroll Isolation | Cookie Flush & Reload Guard | Risk & Rollback |
+|---|---|---|---|---|
+| FYP/Following | APK version parity | Single grid container active | no impact | restore savedGridScrollTop |
+| Search | APK version parity | document scroll | no impact | no grid |
+| Profile | APK version parity | document scroll | flush + guard reload | avoid reload on puzzle |
+| Watch/Video | APK version parity | watch shell active | no impact | release video element |
+| Auth/Verify | APK version parity | excluded from scroll isolation | guaranteed no reload | preserve modal |
 
 ---
 

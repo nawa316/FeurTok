@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     private var documentStartHookHandler: ScriptHandler? = null
     private var loggedInUsername: String? = null
     private var lastHandledWebUrl: String? = null
+    private var lastVerificationCompletedAtMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -731,12 +732,28 @@ class MainActivity : AppCompatActivity() {
                         prefs.edit().putString(KEY_LAST_PROFILE_USER, uniqueId).apply()
                         if (activeTab == NavTab.PROFILE && profileOverlay.visibility == View.VISIBLE) {
                             hideAllOverlays()
-                            navigateToUrl("https://www.tiktok.com/@$uniqueId")
+                            if (!isAlreadyOnProfileUrl(uniqueId)) {
+                                navigateToUrl("https://www.tiktok.com/@$uniqueId")
+                            }
                         }
                     }
                 },
                 onPageBatchSizeChangedCallback = { size ->
                     config.setPageBatchSize(size)
+                },
+                onVerificationCompletedCallback = {
+                    flushWebViewCookies()
+                    val now = System.currentTimeMillis()
+                    if (activeTab == NavTab.PROFILE && now - lastVerificationCompletedAtMs > VERIFICATION_RELOAD_COOLDOWN_MS) {
+                        lastVerificationCompletedAtMs = now
+                        val handle = loggedInUsername
+                        if (isValidProfileHandle(handle)) {
+                            val safeHandle = handle!!
+                            if (!isAlreadyOnProfileUrl(safeHandle)) {
+                                navigateToUrl("https://www.tiktok.com/@$safeHandle")
+                            }
+                        }
+                    }
                 },
             ),
             "FeurTokBridge",
@@ -793,6 +810,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 flushWebViewCookies()
                 injectFeurTokScript()
+                resetScrollIsolation()
                 if (url != null) {
                     handleSoftUrlChange(url)
                 }
@@ -901,7 +919,10 @@ class MainActivity : AppCompatActivity() {
 
         val handle = loggedInUsername
         if (isValidProfileHandle(handle)) {
-            navigateToUrl("https://www.tiktok.com/@$handle")
+            val safeHandle = handle!!
+            if (!isAlreadyOnProfileUrl(safeHandle)) {
+                navigateToUrl("https://www.tiktok.com/@$safeHandle")
+            }
             return
         }
         // Show the monochrome Profile card immediately so the tab stays on Profile while we
@@ -915,9 +936,22 @@ class MainActivity : AppCompatActivity() {
                 loggedInUsername = cleaned
                 prefs.edit().putString(KEY_LAST_PROFILE_USER, cleaned).apply()
                 hideAllOverlays()
-                navigateToUrl("https://www.tiktok.com/@$cleaned")
+                if (!isAlreadyOnProfileUrl(cleaned)) {
+                    navigateToUrl("https://www.tiktok.com/@$cleaned")
+                }
             }
         }
+    }
+
+    private fun isAlreadyOnProfileUrl(handle: String): Boolean {
+        val current = webView.url ?: return false
+        val uri = try {
+            Uri.parse(current)
+        } catch (_: Throwable) {
+            return false
+        }
+        val path = uri.path?.trimEnd('/') ?: return false
+        return path.equals("/@$handle", ignoreCase = true)
     }
 
     private fun isValidProfileHandle(handle: String?): Boolean {
@@ -1177,6 +1211,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun resetScrollIsolation() {
+        webView.evaluateJavascript(
+            "(function(){if(typeof window.__feurtokResetScrollIsolation==='function'){window.__feurtokResetScrollIsolation();}})();",
+            null,
+        )
+    }
+
     private fun flushWebViewCookies() {
         try {
             CookieManager.getInstance().flush()
@@ -1193,5 +1234,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_LAST_PROFILE_USER = "last_profile_username"
+        private const val VERIFICATION_RELOAD_COOLDOWN_MS = 10_000L
     }
 }

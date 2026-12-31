@@ -236,12 +236,12 @@ class TestQAReleaseWorkflowContracts(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_ac04_semver_resolution_and_update_checker_compatibility(self) -> None:
         gradle_ver = self.resolver.parse_gradle_version(self.gradle)
-        self.assertEqual(gradle_ver, (0, 1, 5))
+        self.assertEqual(gradle_ver, (0, 1, 8))
         local_version = ".".join(str(x) for x in gradle_ver)
 
-        # When v0.1.5 already exists, auto-bumped tag must be strictly newer for UpdateChecker.kt
-        next_tag = self.resolver.compute_next_tag(gradle_ver, ["v0.1.4", "v0.1.5"])
-        self.assertEqual(next_tag, "v0.1.6")
+        # When v0.1.8 already exists, auto-bumped tag must be strictly newer for UpdateChecker.kt
+        next_tag = self.resolver.compute_next_tag(gradle_ver, ["v0.1.7", "v0.1.8"])
+        self.assertEqual(next_tag, "v0.1.9")
         self.assertIsNotNone(self.resolver.SEMVER_TAG_RE.match(next_tag))
         self.assertTrue(_update_checker_is_newer(next_tag, local_version))
 
@@ -356,9 +356,10 @@ class TestQAReleaseWorkflowContracts(unittest.TestCase):
         idx_rel_static = self.release_yml.index("python3 -m unittest discover -s tests -v")
         idx_rel_unit = self.release_yml.index("./gradlew testDebugUnitTest --stacktrace")
         idx_rel_keystore = self.release_yml.index("Decode release keystore (optional)")
-        idx_rel_assemble = self.release_yml.index(
-            "./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace"
-        )
+        idx_rel_assemble = self.release_yml.index("./gradlew assembleRelease")
+        self.assertIn("-Pfeurtok.repo=${{ github.repository }}", self.release_yml)
+        self.assertIn('-Pfeurtok.versionName="$VERSION_NAME"', self.release_yml)
+        self.assertIn('-Pfeurtok.versionCode="$VERSION_CODE"', self.release_yml)
         idx_rel_sha = self.release_yml.index('sha256sum "FeurTok-${TAG}.apk" > "FeurTok-${TAG}.apk.sha256"')
         idx_rel_changelog = self.release_yml.index("python3 .github/scripts/generate_changelog.py")
         idx_rel_tag = self.release_yml.index('git tag -a "$TAG"')
@@ -1917,6 +1918,415 @@ class TestQAV016RegressionFixContracts(unittest.TestCase):
                 [],
                 f"CI/CD workflow DAG regression in {wf_path.name}",
             )
+
+
+# ======================================================================
+# v5.0 Static Contract Tests: v0.1.8 Scroll Isolation, Profile Verify
+# Hygiene & Release Version Parity (AC-01..AC-07 & EC-01..EC-06)
+# ======================================================================
+
+FEUR_WEB_VIEW_FILE = JAVA_ROOT / "web" / "FeurWebView.kt"
+PROGUARD_RULES_FILE = ROOT / "app" / "proguard-rules.pro"
+V017_JVM_TEST_FILE = (
+    ROOT
+    / "app"
+    / "src"
+    / "test"
+    / "java"
+    / "com"
+    / "feurtok"
+    / "app"
+    / "core"
+    / "V017ScrollIsolationAndVersionParityTest.kt"
+)
+
+
+def _mirror_gradle_version_override(
+    prop_code: str | None,
+    prop_name: str | None,
+    default_code: int = 9,
+    default_name: str = "0.1.8",
+) -> tuple[int, str]:
+    """Mirror of app/build.gradle.kts optional -Pfeurtok.versionCode / versionName fallback."""
+    code = default_code
+    if prop_code is not None:
+        trimmed = prop_code.strip()
+        if re.fullmatch(r"-?\d+", trimmed):
+            code = int(trimmed)
+    name = default_name
+    if prop_name is not None:
+        trimmed_name = prop_name.strip()
+        if trimmed_name:
+            name = trimmed_name
+    return code, name
+
+
+class TestQAV018ScrollVerifyVersionFixContracts(unittest.TestCase):
+    """QA verification for PRD v5.0 AC-01..AC-07 and EC-01..EC-06."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.gradle = GRADLE_FILE.read_text(encoding="utf-8")
+        cls.release_yml = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        cls.build_yml = BUILD_WORKFLOW.read_text(encoding="utf-8")
+        cls.main_activity = NATIVE_UI_FILES["MainActivity.kt"].read_text(encoding="utf-8")
+        cls.feur_web_view = FEUR_WEB_VIEW_FILE.read_text(encoding="utf-8")
+        cls.request_filter = REQUEST_FILTER_FILE.read_text(encoding="utf-8")
+        cls.script_builder = SCRIPT_BUILDER_FILE.read_text(encoding="utf-8")
+        cls.proguard = PROGUARD_RULES_FILE.read_text(encoding="utf-8")
+        cls.jvm_tests = JVM_UNIT_TEST_FILE.read_text(encoding="utf-8")
+        cls.v017_jvm_tests = V017_JVM_TEST_FILE.read_text(encoding="utf-8")
+        cls.resolver = _load_module("qa_v5_resolve_release", RESOLVE_SCRIPT)
+
+    # ------------------------------------------------------------------
+    # AC-01: Gradle v0.1.8 / versionCode=9 baseline + safe CI overrides
+    # ------------------------------------------------------------------
+    def test_v5_ac01_gradle_version_baseline_and_optional_property_overrides(self) -> None:
+        self.assertRegex(self.gradle, r"\bversionCode\s*=\s*9\b")
+        self.assertRegex(self.gradle, r'\bversionName\s*=\s*"0\.1\.8"')
+        self.assertNotIn('"0.1.5"', self.gradle)
+        self.assertNotRegex(self.gradle, r"\bversionCode\s*=\s*[56]\b")
+
+        for token in (
+            'project.findProperty("feurtok.versionCode")',
+            'project.findProperty("feurtok.versionName")',
+            ".toIntOrNull()",
+            ".takeIf { it.isNotEmpty() }",
+        ):
+            self.assertIn(token, self.gradle, f"AC-01: missing Gradle override guard {token}")
+
+    # ------------------------------------------------------------------
+    # AC-02: Release workflow version parity & output-metadata.json gate
+    # ------------------------------------------------------------------
+    def test_v5_ac02_release_workflow_version_parity_and_metadata_gate(self) -> None:
+        self.assertEqual(self.resolver.parse_gradle_version(self.gradle), (0, 1, 8))
+        self.assertEqual(
+            self.resolver.compute_next_tag((0, 1, 8), ["v0.1.7", "v0.1.8"]),
+            "v0.1.9",
+        )
+
+        for token in (
+            'VERSION_NAME="${TAG#v}"',
+            'VERSION_CODE="${GITHUB_RUN_NUMBER}"',
+            '-Pfeurtok.versionName="$VERSION_NAME"',
+            '-Pfeurtok.versionCode="$VERSION_CODE"',
+            "app/build/outputs/apk/release/output-metadata.json",
+            'EXPECTED_VER="${TAG#v}"',
+            "Version parity error",
+        ):
+            self.assertIn(token, self.release_yml, f"AC-02: release.yml missing {token}")
+
+        idx_build = self.release_yml.index("./gradlew assembleRelease")
+        idx_parity = self.release_yml.index("Version parity error")
+        idx_publish = self.release_yml.index("softprops/action-gh-release@v2")
+        self.assertTrue(
+            idx_build < idx_parity < idx_publish,
+            "AC-02: APK metadata parity check must run after assembleRelease and before publishing",
+        )
+
+    # ------------------------------------------------------------------
+    # AC-03: Document-start capture-phase passive scroll isolation
+    # ------------------------------------------------------------------
+    def test_v5_ac03_document_start_scroll_isolation_and_verify_exclusion(self) -> None:
+        hook_end = self.script_builder.index("fun buildInjectionScript(")
+        early_hook = self.script_builder[:hook_end]
+
+        for token in (
+            "window.self !== window.top && /captcha|verify/i.test",
+            "function installScrollIsolation()",
+            "VERIFY_EXCLUSION_SEL",
+            "#tiktok-verify-ele",
+            ".captcha_verify_container",
+            "#captcha_container",
+            ".verify-modal",
+            '[data-e2e="captcha"]',
+            '[data-testid="verify"]',
+            '[class*="secsdk-captcha"]',
+            '[class*="captcha-verify"]',
+            '[class*="verify-"]',
+            '[class*="verify-bar"]',
+            ".isolated-module",
+            "verifyModal.classList.add('isolated-module')",
+            "target.closest('#feurtok-yt-shell, #feurtok-watch-shell')",
+            "e.stopImmediatePropagation()",
+            "window.addEventListener('touchmove', isolateShellScroll, { capture: true, passive: true })",
+            "window.addEventListener('wheel', isolateShellScroll, { capture: true, passive: true })",
+        ):
+            self.assertIn(token, early_hook, f"AC-03: buildDocumentStartHookScript missing {token}")
+
+    # ------------------------------------------------------------------
+    # AC-04: Single active scroll container, pan-y video & close recovery
+    # ------------------------------------------------------------------
+    def test_v5_ac04_watch_view_single_scroll_container_and_deterministic_recovery(self) -> None:
+        open_watch = _extract_kotlin_block(self.script_builder, "function openWatchView(item)")
+        for token in (
+            "state.savedGridScrollTop = ytShell.scrollTop || 0;",
+            "ytShell.style.setProperty('display', 'none', 'important');",
+            "ytShell.style.setProperty('pointer-events', 'none', 'important');",
+        ):
+            self.assertIn(token, open_watch, f"AC-04: openWatchView missing {token}")
+
+        is_yt_grid = _extract_kotlin_block(self.script_builder, "function isYtGridActive()")
+        self.assertIn("if (state.watchVideo) return false;", is_yt_grid)
+
+        nudge_loader = _extract_kotlin_block(self.script_builder, "function nudgeNativeFeedLoader()")
+        self.assertIn("if (state.watchVideo) return;", nudge_loader)
+        self.assertIn("if (isYtGridActive() && !state.watchVideo)", self.script_builder)
+
+        player_box_css = _extract_kotlin_block(self.script_builder, ".ft-player-box ")
+        self.assertIn("touch-action: pan-y !important;", player_box_css)
+        player_video_css = _extract_kotlin_block(self.script_builder, ".ft-player-box video")
+        self.assertIn("touch-action: pan-y !important;", player_video_css)
+
+        close_watch = _extract_kotlin_block(self.script_builder, "function closeWatchView()")
+        for token in (
+            "try {",
+            "} finally {",
+            "releaseVideoElement",
+            "ws.remove();",
+            "root.style.removeProperty('overflow')",
+            "root.style.removeProperty('touch-action')",
+            "root.style.removeProperty('pointer-events')",
+            "document.body.style.removeProperty('overflow')",
+            "ytShell.style.setProperty('display', 'block', 'important')",
+            "ytShell.style.setProperty('pointer-events', 'auto', 'important')",
+            "ytShell.style.setProperty('overflow-y', 'auto', 'important')",
+            "ytShell.style.setProperty('touch-action', 'pan-y', 'important')",
+            "ensureShellScrollable(ytShell);",
+            "void ytShell.offsetHeight;",
+            "ytShell.scrollTop = restoreTop;",
+            "requestAnimationFrame(",
+        ):
+            self.assertIn(token, close_watch, f"AC-04: closeWatchView missing {token}")
+
+        on_page_finished = _extract_kotlin_block(
+            self.main_activity, "override fun onPageFinished(view: WebView?, url: String?)"
+        )
+        self.assertIn("resetScrollIsolation()", on_page_finished)
+        self.assertIn("window.__feurtokResetScrollIsolation", self.main_activity)
+        self.assertIn("window.__feurtokHandleBack", self.main_activity)
+
+    # ------------------------------------------------------------------
+    # AC-05: Verification completed bridge, cookie flush & profile guard
+    # ------------------------------------------------------------------
+    def test_v5_ac05_verification_completed_bridge_cookie_flush_and_profile_reload_guard(self) -> None:
+        bridge_ctor = _extract_kotlin_block(self.feur_web_view, "class FeurTokJsBridge")
+        self.assertIn("private val onVerificationCompletedCallback: () -> Unit = {}", bridge_ctor)
+        self.assertRegex(
+            self.feur_web_view,
+            r"@JavascriptInterface\s+fun onVerificationCompleted\(\)",
+        )
+
+        idx_cb = self.main_activity.index("onVerificationCompletedCallback = {")
+        cb_block = self.main_activity[idx_cb : idx_cb + 900]
+        for token in (
+            "flushWebViewCookies()",
+            "VERIFICATION_RELOAD_COOLDOWN_MS",
+            "lastVerificationCompletedAtMs",
+            "isAlreadyOnProfileUrl(safeHandle)",
+        ):
+            self.assertIn(token, cb_block, f"AC-05: onVerificationCompletedCallback missing {token}")
+
+        track_fn = _extract_kotlin_block(
+            self.script_builder, "function trackVerificationTransition()"
+        )
+        self.assertIn("if (state.wasVerifyPresent && !present)", track_fn)
+        self.assertIn("notifyBridgeVerificationCompleted()", track_fn)
+
+        notify_fn = _extract_kotlin_block(
+            self.script_builder, "function notifyBridgeVerificationCompleted()"
+        )
+        self.assertIn("window.__feurtokProfileVerificationDone = true;", notify_fn)
+        self.assertIn("window.FeurTokBridge.onVerificationCompleted()", notify_fn)
+
+        open_profile = _extract_kotlin_block(self.main_activity, "private fun openProfileTab()")
+        self.assertIn("hideAllOverlays()", open_profile)
+        self.assertIn("if (!isAlreadyOnProfileUrl(safeHandle))", open_profile)
+
+        self.assertEqual(
+            self.main_activity.count("private fun isAlreadyOnProfileUrl("),
+            1,
+            "AC-05: MainActivity must define isAlreadyOnProfileUrl exactly once (no conflicting overloads)",
+        )
+        already_fn = _extract_kotlin_block(
+            self.main_activity, "private fun isAlreadyOnProfileUrl(handle: String): Boolean"
+        )
+        self.assertIn("trimEnd('/')", already_fn)
+        self.assertIn("ignoreCase = true", already_fn)
+
+    # ------------------------------------------------------------------
+    # AC-06: 100% preservation of v0.1.6/v0.1.7 & FeurWebView vertical pass
+    # ------------------------------------------------------------------
+    def test_v5_ac06_v016_v017_contracts_preserved_intact(self) -> None:
+        self.assertIn("RequestFilter.buildDesktopUserAgent(rawUa)", self.main_activity)
+        self.assertIn("function hideTikTokBottomNav()", self.script_builder)
+        self.assertIn("function containsProfileContent(el)", self.script_builder)
+        self.assertIn("function containsSearchContent(el)", self.script_builder)
+        self.assertIn("fun isSecurityOrVerificationHost(host: String): Boolean", self.request_filter)
+        self.assertNotIn("backdrop-filter", self.script_builder)
+        self.assertNotIn("FLAG_BLUR_BEHIND", self.main_activity)
+
+        # FeurWebView locks horizontal pan (x = 0) while preserving vertical scroll (y / deltaY)
+        self.assertIn("var lockHorizontalScroll: Boolean = true", self.feur_web_view)
+        self.assertIn("super.scrollTo(0, y)", self.feur_web_view)
+        self.assertIn("super.scrollBy(0, y)", self.feur_web_view)
+        self.assertIn("deltaY,", self.feur_web_view)
+        self.assertIn("scrollRangeY,", self.feur_web_view)
+
+    # ------------------------------------------------------------------
+    # AC-07: JVM unit tests & CI workflow DAG readiness
+    # ------------------------------------------------------------------
+    def test_v5_ac07_jvm_tests_and_all_workflow_dags_ready(self) -> None:
+        for test_name in (
+            "fun verificationCompletedBridgeIsExposedToJavascript()",
+            "fun scrollIsolationGuardsCaptchaAndCloseWatchViewRestoresInFinally()",
+            "fun mainActivityWiresVerificationCompletedAndGuardsProfileReload()",
+        ):
+            self.assertIn(test_name, self.jvm_tests, f"AC-07: missing JVM test {test_name}")
+
+        for test_name in (
+            "fun gradleDefaultsMatchReleaseVersion()",
+            "fun documentStartHookScriptIsStable()",
+            "fun watchViewCloseAndResetRestoreScrollability()",
+            "fun nativeVerificationCallbackIsBoundedAndFlushesCookies()",
+        ):
+            self.assertIn(test_name, self.v017_jvm_tests, f"AC-07: missing v0.1.8 JVM test {test_name}")
+
+        for wf_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf_path.read_text(encoding="utf-8")
+            primary = extract_workflow_job_needs(text)
+            stdlib = _extract_workflow_job_needs_stdlib(text)
+            self.assertEqual(primary, stdlib, f"AC-07: parser parity mismatch in {wf_path.name}")
+            self.assertEqual(validate_needs_dag(primary, wf_path.name), [])
+
+    # ------------------------------------------------------------------
+    # EC-01: Blank / non-numeric Gradle version properties fall back safely
+    # ------------------------------------------------------------------
+    def test_v5_ec01_negative_blank_or_invalid_gradle_version_properties_fallback_safely(self) -> None:
+        for bad_code in (None, "", "   ", "abc", "0.1.8"):
+            code, name = _mirror_gradle_version_override(bad_code, None)
+            self.assertEqual(code, 9)
+            self.assertEqual(name, "0.1.8")
+
+        for bad_name in (None, "", "   "):
+            code, name = _mirror_gradle_version_override(None, bad_name)
+            self.assertEqual(code, 9)
+            self.assertEqual(name, "0.1.8")
+
+        self.assertEqual(_mirror_gradle_version_override(" 12 ", " 0.1.9 "), (12, "0.1.9"))
+
+    # ------------------------------------------------------------------
+    # EC-02: Prerelease & repeated patch auto-bumps stay UpdateChecker-safe
+    # ------------------------------------------------------------------
+    def test_v5_ec02_negative_prerelease_and_repeated_patch_bumps_update_checker_compat(self) -> None:
+        rc_ctx = self.resolver.resolve_release_context(
+            event_name="push",
+            ref="refs/tags/v0.1.8-rc.1",
+            gradle_version=(0, 1, 8),
+            existing_tags=["v0.1.7", "v0.1.8-rc.1"],
+        )
+        self.assertTrue(rc_ctx["should_release"])
+        self.assertTrue(rc_ctx["is_prerelease"])
+        self.assertEqual(rc_ctx["tag"], "v0.1.8-rc.1")
+        self.assertEqual(rc_ctx["tag"].lstrip("v"), "0.1.8-rc.1")
+
+        # Simulate 3 consecutive PR merges without manual build.gradle.kts bump
+        tags = ["v0.1.7", "v0.1.8"]
+        generated: list[str] = []
+        for _ in range(3):
+            nxt = self.resolver.compute_next_tag((0, 1, 8), tags)
+            generated.append(nxt)
+            tags.append(nxt)
+
+        self.assertEqual(generated, ["v0.1.9", "v0.1.10", "v0.1.11"])
+        self.assertTrue(_update_checker_is_newer("v0.1.9", "0.1.8"))
+        self.assertTrue(_update_checker_is_newer("v0.1.10", "0.1.9"))
+        self.assertTrue(_update_checker_is_newer("v0.1.11", "0.1.10"))
+
+    # ------------------------------------------------------------------
+    # EC-03: Repeated Watch View open/close & Back navigation recovery
+    # ------------------------------------------------------------------
+    def test_v5_ec03_negative_repeated_watch_close_and_back_navigation_restores_scroll(self) -> None:
+        close_watch = _extract_kotlin_block(self.script_builder, "function closeWatchView()")
+        self.assertIn("document.querySelectorAll('#feurtok-watch-shell')", close_watch)
+        self.assertIn("try {", close_watch)
+        self.assertIn("} finally {", close_watch)
+
+        handle_back = _extract_kotlin_block(
+            self.script_builder, "window.__feurtokHandleBack = function()"
+        )
+        self.assertIn("state.watchVideo || document.getElementById('feurtok-watch-shell')", handle_back)
+        self.assertIn("closeWatchView();", handle_back)
+        self.assertIn("return true;", handle_back)
+
+    # ------------------------------------------------------------------
+    # EC-04: Slider puzzle verify modal excluded BEFORE shell isolation
+    # ------------------------------------------------------------------
+    def test_v5_ec04_negative_verify_slider_not_intercepted_by_scroll_isolation_or_css(self) -> None:
+        iso_block = _extract_kotlin_block(self.script_builder, "function installScrollIsolation()")
+        idx_verify_check = iso_block.index("target.closest(VERIFY_EXCLUSION_SEL)")
+        idx_shell_check = iso_block.index("target.closest('#feurtok-yt-shell, #feurtok-watch-shell')")
+        self.assertLess(
+            idx_verify_check,
+            idx_shell_check,
+            "EC-04: Verify modal exclusion MUST run before #feurtok-yt-shell/#feurtok-watch-shell isolation",
+        )
+
+        # CSS exemptions for .isolated-module and explicit slider touch/pointer protection
+        self.assertIn(":not(.isolated-module)", self.script_builder)
+        self.assertIn(":not(.isolated-module *)", self.script_builder)
+        self.assertIn("pointer-events: auto !important;", self.script_builder)
+        self.assertIn("touch-action: auto !important;", self.script_builder)
+        self.assertIn("filter: none !important;", self.script_builder)
+
+        # Zero CAPTCHA bypass / solver code
+        for forbidden in ("solveCaptcha", "bypassCaptcha", "autoSolve", "captchaSolver"):
+            self.assertNotIn(forbidden, self.script_builder)
+            self.assertNotIn(forbidden, self.main_activity)
+            self.assertNotIn(forbidden, self.request_filter)
+
+    # ------------------------------------------------------------------
+    # EC-05: Security host-only allowlist, Desktop UA & WCAG AA guards
+    # ------------------------------------------------------------------
+    def test_v5_ec05_negative_host_only_allowlist_and_desktop_ua_and_wcag_guards(self) -> None:
+        for spoof in ("ads.tiktok.com", "mon-va.tiktokv.com", "ads-verify.tiktok.com", "verify.evil.com"):
+            self.assertFalse(_mirror_is_security_or_verification_host(spoof))
+        for allowed in ("verify.tiktok.com", "mssdk-va.tiktokv.com", "ttwstatic.com"):
+            self.assertTrue(_mirror_is_security_or_verification_host(allowed))
+
+        m_fallback = re.search(
+            r'const val FALLBACK_DESKTOP_USER_AGENT\s*=\s*"([^"]+)"',
+            self.request_filter,
+        )
+        self.assertIsNotNone(m_fallback)
+        fb = m_fallback.group(1)
+        for bad_ua in (None, "", "   ", "broken-ua"):
+            resolved_ua = _mirror_build_desktop_user_agent(bad_ua, fb)
+            for forbidden in ("; wv", "Android", "Mobile"):
+                self.assertNotIn(forbidden, resolved_ua)
+
+        self.assertGreaterEqual(_wcag_contrast_ratio("#FFFFFF", "#000000"), 4.5)
+        self.assertGreaterEqual(_wcag_contrast_ratio("#B3B3B3", "#121212"), 4.5)
+
+    # ------------------------------------------------------------------
+    # EC-06: ProGuard keep-rule for @JavascriptInterface & CI integrity
+    # ------------------------------------------------------------------
+    def test_v5_ec06_proguard_keeps_javascript_interface_and_ci_workflows_valid(self) -> None:
+        self.assertIn(
+            "-keepclassmembers class com.feurtok.app.web.FeurTokJsBridge",
+            self.proguard,
+        )
+        self.assertIn("@android.webkit.JavascriptInterface <methods>;", self.proguard)
+        self.assertIn("isMinifyEnabled = true", self.gradle)
+
+        # CI workflow security, concurrency, and single static test gate
+        self.assertEqual(
+            self.release_yml.count("python3 -m unittest discover -s tests -v"),
+            1,
+        )
+        self.assertIn("contents: write", self.release_yml)
+        self.assertIn("cancel-in-progress: false", self.release_yml)
+        self.assertIn("cancel-in-progress: true", self.build_yml)
 
 
 if __name__ == "__main__":
