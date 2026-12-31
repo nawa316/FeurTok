@@ -100,10 +100,18 @@ jobs:
 
       - name: Build release APK
         env:
+          TAG: ${{ needs.prepare.outputs.tag }}
           FEURTOK_KEYSTORE_PASS: ${{ secrets.FEURTOK_KEYSTORE_PASS }}
           FEURTOK_KEY_ALIAS: ${{ secrets.FEURTOK_KEY_ALIAS }}
           FEURTOK_KEY_PASS: ${{ secrets.FEURTOK_KEY_PASS }}
-        run: ./gradlew assembleRelease -Pfeurtok.repo=${{ github.repository }} --stacktrace
+        run: |
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          ./gradlew assembleRelease \
+            -Pfeurtok.repo=${{ github.repository }} \
+            -Pfeurtok.versionName="$VERSION_NAME" \
+            -Pfeurtok.versionCode="$VERSION_CODE" \
+            --stacktrace
 
       - name: Clean up decoded keystore
         if: always()
@@ -113,6 +121,15 @@ jobs:
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          METADATA_FILE="app/build/outputs/apk/release/output-metadata.json"
+          if [ -f "$METADATA_FILE" ]; then
+            APK_VER=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["elements"][0]["versionName"])' "$METADATA_FILE")
+            EXPECTED_VER="${TAG#v}"
+            if [ "$APK_VER" != "$EXPECTED_VER" ]; then
+              echo "Version parity error: APK versionName=$APK_VER != tag=$EXPECTED_VER" >&2
+              exit 1
+            fi
+          fi
           APK_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           cp "$APK_SRC" "FeurTok-${TAG}.apk"
           sha256sum "FeurTok-${TAG}.apk" > "FeurTok-${TAG}.apk.sha256"

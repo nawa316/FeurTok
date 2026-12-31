@@ -21,11 +21,45 @@ object TikTokScriptBuilder {
      */
     fun buildDocumentStartHookScript(): String = """
         (function() {
+          try {
+            if (window.self !== window.top && /captcha|verify/i.test(String(location.href || ''))) return;
+          } catch (_) {}
           if (window.__feurtokEarlyHookInstalled) return;
           window.__feurtokEarlyHookInstalled = true;
 
           window.__feurtokEarlyBuffer = window.__feurtokEarlyBuffer || [];
           window.__feurtokAuthRequired = false;
+          window.__feurtokScrollState = window.__feurtokScrollState || {
+            activeContainer: null,
+            savedDocumentScrollY: 0,
+            savedGridScrollTop: 0
+          };
+
+          // Isolate touchmove & wheel inside FeurTok shells at capture phase BEFORE TikTok's
+          // listeners can call preventDefault() and freeze Watch View or FYP scrolling.
+          // Explicitly excludes TikTok verification/captcha sliders & modals and marks them
+          // with `.isolated-module` so injected CSS/JS never interferes with verification.
+          (function installScrollIsolation() {
+            const VERIFY_EXCLUSION_SEL =
+              '#tiktok-verify-ele, .captcha_verify_container, #captcha_container, .verify-modal, [data-e2e="captcha"], [data-testid="verify"], [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], [class*="captcha-verify"], [class*="verify-"], [class*="verify-bar"], .isolated-module, iframe[src*="captcha"], iframe[src*="verify"]';
+            const isolateShellScroll = function(e) {
+              try {
+                const target = e && e.target;
+                if (!target || typeof target.closest !== 'function') return;
+                // Never intercept touchmove/wheel on TikTok verification or captcha sliders.
+                const verifyModal = target.closest(VERIFY_EXCLUSION_SEL);
+                if (verifyModal) {
+                  if (verifyModal.classList) verifyModal.classList.add('isolated-module');
+                  return;
+                }
+                if (target.closest('#feurtok-yt-shell, #feurtok-watch-shell')) {
+                  e.stopImmediatePropagation();
+                }
+              } catch (_) {}
+            };
+            window.addEventListener('touchmove', isolateShellScroll, { capture: true, passive: true });
+            window.addEventListener('wheel', isolateShellScroll, { capture: true, passive: true });
+          })();
 
           // Hint TikTok web toward dark mode natively before its React root mounts,
           // enforce mobile device-width viewport (no horizontal scrolling), and prevent white flash.
@@ -172,6 +206,9 @@ object TikTokScriptBuilder {
         return """
             $earlyHook
             (function() {
+              try {
+                if (window.self !== window.top && /captcha|verify/i.test(String(location.href || ''))) return;
+              } catch (_) {}
               const STYLE_ID = 'feurtok-injected-style';
               let styleEl = document.getElementById(STYLE_ID);
               if (!styleEl) {
@@ -244,7 +281,8 @@ object TikTokScriptBuilder {
                 lastPath: location.pathname,
                 lastShellSignature: '',
                 lastWatchSignature: '',
-                savedGridScrollTop: 0
+                savedGridScrollTop: 0,
+                wasVerifyPresent: false
               };
               window.__feurtokState = state;
 
@@ -296,6 +334,15 @@ object TikTokScriptBuilder {
                 try {
                   if (window.FeurTokBridge && typeof window.FeurTokBridge.onWatchModeChanged === 'function') {
                     window.FeurTokBridge.onWatchModeChanged(!!open);
+                  }
+                } catch (_) {}
+              }
+
+              function notifyBridgeVerificationCompleted() {
+                try {
+                  window.__feurtokProfileVerificationDone = true;
+                  if (window.FeurTokBridge && typeof window.FeurTokBridge.onVerificationCompleted === 'function') {
+                    window.FeurTokBridge.onVerificationCompleted();
                   }
                 } catch (_) {}
               }
@@ -441,15 +488,40 @@ object TikTokScriptBuilder {
               // Yield ONLY to real login pages or verification challenges (not generic dismissible promo modals
               // and not creator verified checkmarks).
               const VERIFY_MODAL_SELECTOR =
-                '#tiktok-verify-ele, .captcha_verify_container, [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], iframe[src*="captcha"], iframe[src*="verify"]';
+                '#tiktok-verify-ele, .captcha_verify_container, #captcha_container, .verify-modal, [data-e2e="captcha"], [data-testid="verify"], [id*="captcha"], [class*="captcha"], [class*="secsdk-captcha"], [class*="captcha-verify"], [class*="verify-"], [class*="verify-bar"], iframe[src*="captcha"], iframe[src*="verify"]';
+
+              function markIsolatedVerifyModals() {
+                try {
+                  const nodes = document.querySelectorAll(VERIFY_MODAL_SELECTOR);
+                  for (let i = 0; i < nodes.length; i++) {
+                    if (nodes[i] && nodes[i].classList && !nodes[i].classList.contains('isolated-module')) {
+                      nodes[i].classList.add('isolated-module');
+                    }
+                  }
+                  return nodes.length > 0;
+                } catch (_) {
+                  return false;
+                }
+              }
 
               function isAuthOrVerifyPresent() {
                 const p = (location.pathname || '').toLowerCase();
                 if (p.startsWith('/login') || p.startsWith('/signup') || p.startsWith('/passport')) return true;
-                if (document.querySelector(VERIFY_MODAL_SELECTOR)) {
+                if (markIsolatedVerifyModals()) {
                   return true;
                 }
                 return false;
+              }
+
+              function trackVerificationTransition() {
+                const present = isAuthOrVerifyPresent();
+                if (state.wasVerifyPresent && !present) {
+                  state.wasVerifyPresent = false;
+                  notifyBridgeVerificationCompleted();
+                } else {
+                  state.wasVerifyPresent = present;
+                }
+                return present;
               }
 
               // --- Robust Multi-Source Video Extraction ---
@@ -868,6 +940,7 @@ object TikTokScriptBuilder {
 
               // --- YouTube-Style FYP Grid & Watch View ---
               function isYtGridActive() {
+                if (state.watchVideo) return false;
                 if (!window.__feurtokCfg.blockInfiniteScroll) return false;
                 if (window.__feurtokCfg.blockFyp && isFypRoute(location.pathname)) return false;
                 if (state.nativeBypass) return false;
@@ -888,6 +961,7 @@ object TikTokScriptBuilder {
               }
 
               function nudgeNativeFeedLoader() {
+                if (state.watchVideo) return;
                 try {
                   const candidates = [
                     document.querySelector('[data-e2e="recommend-list-item-container"]')?.parentElement,
@@ -923,6 +997,12 @@ object TikTokScriptBuilder {
 
                 let attempts = 0;
                 function stepNudge() {
+                  if (state.watchVideo) {
+                    feed.loadingNext = false;
+                    feed.pendingNextPage = 0;
+                    feed.allowFetchUntil = 0;
+                    return;
+                  }
                   harvestSsrData();
                   harvestDomFallback();
                   const curCount = filteredPool(feed).length;
@@ -1244,20 +1324,52 @@ object TikTokScriptBuilder {
               }
 
               function ensureShellScrollable(shell) {
-                if (!shell) return;
-                shell.style.setProperty('overflow-y', 'auto', 'important');
-                shell.style.setProperty('overflow-x', 'hidden', 'important');
-                shell.style.setProperty('touch-action', 'pan-y', 'important');
-                shell.style.setProperty('overscroll-behavior-y', 'contain', 'important');
-                shell.style.setProperty('pointer-events', 'auto', 'important');
-                shell.style.setProperty('height', '100%', 'important');
+                const target = shell || document.getElementById('feurtok-yt-shell');
+                if (target) {
+                  target.style.setProperty('overflow-y', 'auto', 'important');
+                  target.style.setProperty('overflow-x', 'hidden', 'important');
+                  target.style.setProperty('touch-action', 'pan-y', 'important');
+                  target.style.setProperty('overscroll-behavior-y', 'contain', 'important');
+                  target.style.setProperty('pointer-events', 'auto', 'important');
+                  target.style.setProperty('height', '100%', 'important');
+                }
+                if (!state.watchVideo && !isYtGridActive()) {
+                  try {
+                    const root = document.documentElement;
+                    if (root && root.style) {
+                      root.style.removeProperty('overflow');
+                      root.style.removeProperty('overflow-y');
+                      root.style.removeProperty('touch-action');
+                      root.style.removeProperty('pointer-events');
+                    }
+                    if (document.body && document.body.style) {
+                      document.body.style.removeProperty('overflow');
+                      document.body.style.removeProperty('overflow-y');
+                      document.body.style.removeProperty('touch-action');
+                      document.body.style.removeProperty('pointer-events');
+                    }
+                  } catch (_) {}
+                }
               }
+              window.__feurtokEnsureShellScrollable = ensureShellScrollable;
 
               function openWatchView(item) {
                 if (!item) return;
                 const ytShell = document.getElementById('feurtok-yt-shell');
                 if (!state.watchVideo && ytShell) {
                   state.savedGridScrollTop = ytShell.scrollTop || 0;
+                }
+                if (window.__feurtokScrollState) {
+                  window.__feurtokScrollState.savedGridScrollTop = state.savedGridScrollTop || 0;
+                  window.__feurtokScrollState.savedDocumentScrollY =
+                    (document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0;
+                  window.__feurtokScrollState.activeContainer = '#feurtok-watch-shell';
+                }
+                // Single active scroll container isolation: hide FYP grid shell while Watch View is open
+                // so Android Chromium WebView never stacks two fixed fullscreen scroll nodes.
+                if (ytShell) {
+                  ytShell.style.setProperty('display', 'none', 'important');
+                  ytShell.style.setProperty('pointer-events', 'none', 'important');
                 }
                 const existingWatch = document.getElementById('feurtok-watch-shell');
                 if (existingWatch) {
@@ -1277,45 +1389,116 @@ object TikTokScriptBuilder {
 
               function closeWatchView() {
                 const hadWatch = !!state.watchVideo;
-                state.watchVideo = null;
-                state.lastWatchSignature = '';
-                notifyBridgeWatchState(false);
-
-                const watchShells = document.querySelectorAll('#feurtok-watch-shell');
-                for (let i = 0; i < watchShells.length; i++) {
-                  const ws = watchShells[i];
-                  const vids = ws.querySelectorAll('video');
-                  for (let j = 0; j < vids.length; j++) {
-                    releaseVideoElement(vids[j]);
-                  }
-                  ws.remove();
-                }
+                let removedWatchCount = 0;
+                const restoreTop =
+                  (window.__feurtokScrollState && typeof window.__feurtokScrollState.savedGridScrollTop === 'number'
+                    ? window.__feurtokScrollState.savedGridScrollTop
+                    : state.savedGridScrollTop) || 0;
 
                 try {
+                  state.watchVideo = null;
+                  state.lastWatchSignature = '';
+                  notifyBridgeWatchState(false);
+
+                  const watchShells = document.querySelectorAll('#feurtok-watch-shell');
+                  removedWatchCount = watchShells.length;
+                  for (let i = 0; i < watchShells.length; i++) {
+                    const ws = watchShells[i];
+                    const vids = ws.querySelectorAll('video');
+                    for (let j = 0; j < vids.length; j++) {
+                      releaseVideoElement(vids[j]);
+                    }
+                    ws.remove();
+                  }
+
                   if (document.activeElement && typeof document.activeElement.blur === 'function') {
                     document.activeElement.blur();
                   }
-                } catch (_) {}
-
-                updateRouteClasses();
-                renderShell(false, false);
-
-                const ytShell = document.getElementById('feurtok-yt-shell');
-                if (ytShell && isYtGridActive()) {
-                  const restoreTop = state.savedGridScrollTop || 0;
-                  ensureShellScrollable(ytShell);
-                  ytShell.style.display = 'block';
-                  ytShell.scrollTop = restoreTop;
-                  requestAnimationFrame(function() {
-                    const s = document.getElementById('feurtok-yt-shell');
-                    if (s && !state.watchVideo && isYtGridActive()) {
-                      ensureShellScrollable(s);
-                      s.scrollTop = restoreTop;
+                } catch (_) {
+                  // Continue to finally so FYP scroll container is always deterministically restored.
+                } finally {
+                  // Always clear any inline scroll/touch/pointer locks TikTok scripts may have written on html/body.
+                  try {
+                    const root = document.documentElement;
+                    if (root && root.style) {
+                      root.style.removeProperty('overflow');
+                      root.style.removeProperty('overflow-y');
+                      root.style.removeProperty('touch-action');
+                      root.style.removeProperty('pointer-events');
                     }
-                  });
+                    if (document.body && document.body.style) {
+                      document.body.style.removeProperty('overflow');
+                      document.body.style.removeProperty('overflow-y');
+                      document.body.style.removeProperty('touch-action');
+                      document.body.style.removeProperty('pointer-events');
+                    }
+                  } catch (_) {}
+
+                  try {
+                    updateRouteClasses();
+                    renderShell(false, false);
+
+                    const ytShell = document.getElementById('feurtok-yt-shell');
+                    if (ytShell && isYtGridActive()) {
+                      ytShell.style.setProperty('display', 'block', 'important');
+                      ytShell.style.setProperty('pointer-events', 'auto', 'important');
+                      ytShell.style.setProperty('overflow-y', 'auto', 'important');
+                      ytShell.style.setProperty('touch-action', 'pan-y', 'important');
+                      ensureShellScrollable(ytShell);
+                      // Force compositor reflow so WebView touch scroll-node reattaches deterministically.
+                      void ytShell.offsetHeight;
+                      ytShell.scrollTop = restoreTop;
+                      if (window.__feurtokScrollState) {
+                        window.__feurtokScrollState.activeContainer = '#feurtok-yt-shell';
+                        window.__feurtokScrollState.savedGridScrollTop = restoreTop;
+                      }
+                      requestAnimationFrame(function() {
+                        const s = document.getElementById('feurtok-yt-shell');
+                        if (s && !state.watchVideo && isYtGridActive()) {
+                          s.style.setProperty('display', 'block', 'important');
+                          s.style.setProperty('pointer-events', 'auto', 'important');
+                          ensureShellScrollable(s);
+                          void s.offsetHeight;
+                          s.scrollTop = restoreTop;
+                        }
+                      });
+                    } else if (window.__feurtokScrollState) {
+                      window.__feurtokScrollState.activeContainer = 'document';
+                    }
+                  } catch (_) {}
                 }
-                return hadWatch || watchShells.length > 0;
+                return hadWatch || removedWatchCount > 0;
               }
+
+              window.__feurtokResetScrollIsolation = function() {
+                try {
+                  markIsolatedVerifyModals();
+                  const watchShell = document.getElementById('feurtok-watch-shell');
+                  const ytShell = document.getElementById('feurtok-yt-shell');
+                  if (!state.watchVideo && watchShell) {
+                    closeWatchView();
+                    return;
+                  }
+                  if (ytShell && isYtGridActive() && !state.watchVideo) {
+                    ytShell.style.setProperty('display', 'block', 'important');
+                    ensureShellScrollable(ytShell);
+                  } else if (!state.watchVideo) {
+                    const root = document.documentElement;
+                    if (root && root.style) {
+                      root.style.removeProperty('overflow');
+                      root.style.removeProperty('overflow-y');
+                      root.style.removeProperty('touch-action');
+                      root.style.removeProperty('pointer-events');
+                    }
+                    if (document.body && document.body.style) {
+                      document.body.style.removeProperty('overflow');
+                      document.body.style.removeProperty('overflow-y');
+                      document.body.style.removeProperty('touch-action');
+                      document.body.style.removeProperty('pointer-events');
+                    }
+                  }
+                } catch (_) {}
+              };
 
               window.__feurtokHandleBack = function() {
                 if (state.watchVideo || document.getElementById('feurtok-watch-shell')) {
@@ -1436,7 +1619,7 @@ object TikTokScriptBuilder {
                   '</div>' +
                   '<div class="ft-watch-layout">' +
                     '<div class="ft-watch-main">' +
-                      '<div class="ft-player-box">' +
+                      '<div id="ft-player-box" class="ft-player-box">' +
                         (item.playAddr
                           ? '<video id="ft-watch-video" src="' + escHtml(item.playAddr) + '" poster="' + escHtml(item.cover) + '" controls playsinline autoplay ' + (state.watchLoop ? 'loop' : '') + '></video>'
                           : '<div class="ft-player-fallback"><p>Direct stream unavailable for this card.</p><button type="button" class="ft-pill-btn ft-pill-primary" id="ft-open-native">Open clean TikTok player</button></div>') +
@@ -1483,7 +1666,7 @@ object TikTokScriptBuilder {
                     if (endedBanner) endedBanner.style.display = 'none';
                   };
                   videoEl.onerror = function() {
-                    const box = shell.querySelector('.ft-player-box');
+                    const box = shell.querySelector('#ft-player-box');
                     if (box) {
                       box.innerHTML = '<div class="ft-player-fallback"><p>Stream expired or protected by TikTok.</p><button type="button" class="ft-pill-btn ft-pill-primary" id="ft-open-native-err">Open clean TikTok player</button></div>';
                       const nb = box.querySelector('#ft-open-native-err');
@@ -1561,8 +1744,13 @@ object TikTokScriptBuilder {
               function renderShell(force, resetScroll) {
                 let shell = document.getElementById('feurtok-yt-shell');
                 if (!isYtGridActive()) {
-                  if (shell) shell.style.display = 'none';
-                  state.lastShellSignature = '';
+                  if (shell) {
+                    shell.style.setProperty('display', 'none', 'important');
+                    shell.style.setProperty('pointer-events', 'none', 'important');
+                  }
+                  if (!state.watchVideo) {
+                    state.lastShellSignature = '';
+                  }
                   updateRouteClasses();
                   return;
                 }
@@ -1572,12 +1760,18 @@ object TikTokScriptBuilder {
                   shell.addEventListener('scroll', function() {
                     if (!state.watchVideo) {
                       state.savedGridScrollTop = shell.scrollTop || 0;
+                      if (window.__feurtokScrollState) {
+                        window.__feurtokScrollState.savedGridScrollTop = state.savedGridScrollTop;
+                      }
                     }
                   }, { passive: true });
                   document.body.appendChild(shell);
                 }
-                shell.style.display = 'block';
+                shell.style.setProperty('display', 'block', 'important');
                 ensureShellScrollable(shell);
+                if (window.__feurtokScrollState) {
+                  window.__feurtokScrollState.activeContainer = '#feurtok-yt-shell';
+                }
                 updateRouteClasses();
 
                 const cfg = window.__feurtokCfg;
@@ -1868,6 +2062,7 @@ object TikTokScriptBuilder {
                   activeFeed.autoNudgeCount = 0;
                 }
                 ensureMobileViewport();
+                trackVerificationTransition();
                 detectLoggedInUser();
                 updateRouteClasses();
                 enforceProfileMobileWidth();
@@ -1906,10 +2101,11 @@ object TikTokScriptBuilder {
 
               const observer = new MutationObserver(function() {
                 ensureMobileViewport();
+                trackVerificationTransition();
                 hideTikTokBottomNav();
                 hideOpenAppPrompts();
                 pauseNativeBackgroundVideos();
-                if (isYtGridActive() && currentFeedState().items.length === 0) {
+                if (isYtGridActive() && !state.watchVideo && currentFeedState().items.length === 0) {
                   harvestDomFallback();
                 }
               });
@@ -1918,6 +2114,7 @@ object TikTokScriptBuilder {
               // Periodic health check: auto-fills current page up to exact pageBatchSize
               // (e.g. 8 videos on Page 1), and keeps Profile/Search width & navbar clean.
               setInterval(function() {
+                trackVerificationTransition();
                 updateRouteClasses();
                 enforceProfileMobileWidth();
                 enforceSearchMobileWidth();
@@ -1927,7 +2124,7 @@ object TikTokScriptBuilder {
                 harvestDomFallback();
                 pauseNativeBackgroundVideos();
 
-                if (isYtGridActive()) {
+                if (isYtGridActive() && !state.watchVideo) {
                   const feed = currentFeedState();
                   const needed = getNeededItemCount(feed);
                   const curCount = filteredPool(feed).length;
@@ -2008,7 +2205,7 @@ object TikTokScriptBuilder {
               height: 100% !important;
               overflow: hidden !important;
             }
-            html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]) {
+            html.feurtok-shell-open body > :not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not(.isolated-module) {
               position: fixed !important;
               left: 0 !important;
               top: 0 !important;
@@ -2099,7 +2296,7 @@ object TikTokScriptBuilder {
               padding-left: 12px !important;
               padding-right: 12px !important;
             }
-            html.feurtok-profile-page :where(*):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]) {
+            html.feurtok-profile-page :where(*):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]):not(.isolated-module):not(.isolated-module *) {
               max-width: 100% !important;
               min-width: 0 !important;
               box-sizing: border-box !important;
@@ -2197,7 +2394,7 @@ object TikTokScriptBuilder {
                 [class*="DivSearchWrapper"],
                 [class*="DivUserContainer"],
                 [class*="DivShareLayoutMain"],
-                [class*="DivShareLayoutHeader"]):not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]) {
+                [class*="DivShareLayoutHeader"]):not(#feurtok-yt-shell):not(#feurtok-watch-shell):not(#tiktok-verify-ele):not(.captcha_verify_container):not([id*="captcha"]):not([class*="captcha"]):not([class*="secsdk-captcha"]):not([class*="verify"]):not(.isolated-module):not(.isolated-module *) {
                   background-color: var(--ft-canvas) !important;
                   color: var(--ft-text-primary) !important;
                 }
@@ -2243,8 +2440,8 @@ object TikTokScriptBuilder {
                   color: var(--ft-text-primary) !important;
                   border-radius: 14px !important;
                 }
-                html.feurtok-search-page :where(a, span, p, h1, h2, h3):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *),
-                html.feurtok-profile-page :where(a, span, p, h1, h2, h3, strong):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *) {
+                html.feurtok-search-page :where(a, span, p, h1, h2, h3):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *):not(.isolated-module *),
+                html.feurtok-profile-page :where(a, span, p, h1, h2, h3, strong):not([class*="ft-"]):not(#tiktok-verify-ele *):not(.captcha_verify_container *):not([id*="captcha"] *):not([class*="captcha"] *):not([class*="secsdk-captcha"] *):not(.isolated-module *) {
                   color: var(--ft-text-primary) !important;
                 }
                 html.feurtok-profile-page [data-e2e="user-subtitle"],
@@ -2254,8 +2451,8 @@ object TikTokScriptBuilder {
                   color: var(--ft-text-secondary) !important;
                 }
                 /* Strip TikTok pink/red buttons & badges into Pure Monochrome Dark solid pills (excluding captcha/verify modals) */
-                html.feurtok-search-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]),
-                html.feurtok-profile-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]),
+                html.feurtok-search-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]):not(.isolated-module):not(.isolated-module *),
+                html.feurtok-profile-page :where(button):not([class*="ft-"]):not(#tiktok-verify-ele):not(#tiktok-verify-ele *):not(.captcha_verify_container):not(.captcha_verify_container *):not([id*="captcha"]):not([id*="captcha"] *):not([class*="captcha"]):not([class*="captcha"] *):not([class*="secsdk-captcha"]):not([class*="secsdk-captcha"] *):not([class*="verify"]):not(.isolated-module):not(.isolated-module *),
                 [data-e2e="follow-button"],
                 [data-e2e="search-button"],
                 [data-e2e="top-login-button"] {
@@ -2299,8 +2496,8 @@ object TikTokScriptBuilder {
                 }
 
                 /* Keep SVG UI glyphs crisp monochrome without washing out video thumbnails or verification puzzles */
-                html.feurtok-search-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg),
-                html.feurtok-profile-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg) {
+                html.feurtok-search-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg):not(.isolated-module svg),
+                html.feurtok-profile-page svg:not(#tiktok-verify-ele svg):not(.captcha_verify_container svg):not([id*="captcha"] svg):not([class*="captcha"] svg):not([class*="secsdk-captcha"] svg):not([class*="verify"] svg):not(.isolated-module svg) {
                   filter: grayscale(100%) !important;
                 }
                 html.feurtok-search-page [class*="BottomLine"],
@@ -2311,17 +2508,36 @@ object TikTokScriptBuilder {
                 /* Explicit protection for TikTok verification / puzzle captcha modals */
                 #tiktok-verify-ele,
                 .captcha_verify_container,
+                #captcha_container,
+                .verify-modal,
+                [data-e2e="captcha"],
+                [data-testid="verify"],
                 [id*="captcha"],
                 [class*="captcha"],
-                [class*="secsdk-captcha"] {
+                [class*="secsdk-captcha"],
+                [class*="captcha-verify"],
+                [class*="verify-"],
+                [class*="verify-bar"],
+                .isolated-module {
                   max-width: none !important;
+                  pointer-events: auto !important;
+                  touch-action: auto !important;
                 }
                 #tiktok-verify-ele *,
                 .captcha_verify_container *,
+                #captcha_container *,
+                .verify-modal *,
+                [data-e2e="captcha"] *,
+                [data-testid="verify"] *,
                 [id*="captcha"] *,
                 [class*="captcha"] *,
-                [class*="secsdk-captcha"] * {
+                [class*="secsdk-captcha"] *,
+                [class*="captcha-verify"] *,
+                [class*="verify-"] *,
+                [class*="verify-bar"] *,
+                .isolated-module * {
                   filter: none !important;
+                  pointer-events: auto !important;
                 }
                 """.trimIndent()
             )
@@ -2736,6 +2952,7 @@ object TikTokScriptBuilder {
               border-radius: 20px;
               overflow: hidden;
               border: 1px solid var(--ft-border);
+              touch-action: pan-y !important;
             }
             .ft-player-box video {
               width: 100%;
@@ -2743,6 +2960,7 @@ object TikTokScriptBuilder {
               display: block;
               background-color: #000000;
               object-fit: contain;
+              touch-action: pan-y !important;
             }
             .ft-player-fallback {
               padding: 40px 20px;

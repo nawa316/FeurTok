@@ -11,8 +11,20 @@ android {
         applicationId = "com.feurtok.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.5"
+        // Defaults are kept in sync with the GitHub Release tag and parseable by
+        // .github/scripts/resolve_release.py. Optional Gradle properties let CI/release
+        // tooling override them without editing source:
+        //   -Pfeurtok.versionName=0.1.8 -Pfeurtok.versionCode=9
+        versionCode = 9
+        versionName = "0.1.8"
+        (project.findProperty("feurtok.versionCode") as String?)
+            ?.trim()
+            ?.toIntOrNull()
+            ?.let { versionCode = it }
+        (project.findProperty("feurtok.versionName") as String?)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { versionName = it }
 
         // Configure your GitHub repository slug (owner/repo) for in-app update checks.
         buildConfigField("String", "GITHUB_REPO", "\"${project.findProperty("feurtok.repo") ?: ""}\"")
